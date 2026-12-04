@@ -1,6 +1,6 @@
 # Exactly what the built MotorSense app contains (build.py installs these into a
 # clean virtual environment so nothing else from your Python gets bundled).
-# Every version here has prebuilt wheels for both x64 and ARM64 Windows. Packages marked
+# Every version here has prebuilt wheels for x64 and ARM64 Windows, macOS and Linux. Packages marked
 # with a platform are only installed there (the macOS / Linux lines are for the ports).
 numpy==2.5.5
 scipy==1.18.1
@@ -12,4 +12,7 @@ winrt-runtime==4.2.1; sys_platform == "win32"
 winrt-Windows.UI.Notifications==4!10.0.28000.2957; sys_platform == "win32"
 winrt-Windows.Data.Xml.Dom==4!10.0.28000.2957; sys_platform == "win32"
 keyring==25.6.0; sys_platform != "win32"
+pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
+pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"
+python-xlib==0.33; sys_platform == "linux"
 pyinstaller==6.22.3

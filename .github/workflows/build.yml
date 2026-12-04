@@ -1,6 +1,6 @@
-# Builds and tests MotorSense natively for x64 and ARM64 Windows on GitHub's runners
-# (and runs the platform-independent tests on macOS and Linux),
-# and uploads the installers and portable exes as downloadable artifacts.
+# Tests and builds MotorSense natively on every platform it supports, and uploads the results as
+# downloadable artifacts. Pushing a version tag (v0.5.0, ...) also publishes them as a GitHub
+# release, with the notes in .github/release-notes.md.
 # Assumes this project folder is the root of its repository.
 name: build
 
@@ -10,26 +10,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  # The analysis, database and settings code on macOS and Linux (input capture there is still to
-  # come; see README > "macOS and Linux"). Windows-only tests skip themselves.
-  core:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements-app.txt pytest
-      - name: Tests
-        run: python -m pytest tests -q -rs
-
   windows:
     strategy:
       fail-fast: false
@@ -42,33 +22,109 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           architecture: ${{ matrix.arch }}
-
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-app.txt pytest
-
       - name: Tests
-        run: python -m pytest tests -q
-
+        run: python -m pytest tests -q -rs
       - name: Install Inno Setup
         shell: pwsh
         run: |
           # Pinned to Inno Setup 6 (build.py looks for "Inno Setup 6"), from the official release page.
           Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe -OutFile is.exe
           Start-Process .\is.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/CURRENTUSER","/NORESTART" -Wait
-
-      # Not --test: the self-test needs an interactive desktop and real input devices,
-      # which CI runners don't have. Run `python build.py --test` on a real PC instead.
+      # Not --test: the Windows self-test needs an interactive desktop with real input devices,
+      # which these runners don't have. Run `python build.py --test` on a real PC instead.
       - name: Build installer and portable exe
         run: python build.py
-
       - uses: actions/upload-artifact@v4
         with:
-          name: MotorSense-${{ matrix.arch }}
+          name: MotorSense-windows-${{ matrix.arch }}
           path: dist/*.exe
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest          # Apple Silicon
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-app.txt pytest
+      - name: Tests
+        run: python -m pytest tests -q -rs
+      # The self-test starts the built app: recording (trackpad framework, event tap waiting for
+      # the Input Monitoring permission), one analysis, the dashboard, then quits.
+      - name: Build and self-test the app
+        run: python build.py --test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotorSense-macos-${{ matrix.arch }}
+          path: dist/*.dmg
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 so the app also runs on older distributions (it needs glibc 2.35 or newer).
+          - runner: ubuntu-22.04
+            arch: x64
+          - runner: ubuntu-22.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libnotify-bin
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-app.txt pytest
+      - name: Tests
+        run: python -m pytest tests -q -rs
+      - name: Build and self-test the app
+        run: xvfb-run -a python build.py --test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotorSense-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "MotorSense ${GITHUB_REF_NAME#v}" \
+            --notes-file .github/release-notes.md

@@ -166,7 +166,10 @@ class Dashboard(tk.Toplevel):
     def hide(self):
         self.remember_geometry()
         self.playing = False
-        self.withdraw()
+        if getattr(self.app, "no_tray", False):
+            self.iconify()               # no tray icon to bring it back from: minimise instead
+        else:
+            self.withdraw()
 
     # ---- sizing / fonts / styles ----------------------------------------
 
@@ -591,6 +594,8 @@ class Dashboard(tk.Toplevel):
         cap = self.app.capture
         if self.app.paused:
             rec, side = "Paused", "Paused"
+        elif cap is not None and cap.is_alive() and getattr(cap, "permission_problem", None):
+            rec, side = cap.permission_problem, "Needs permission"
         elif cap is not None and cap.is_alive():
             rec = f"On: {cap.events_received:,} pointer events and {cap.hid_reports_received:,} touchpad " \
                   "reports this session"
@@ -1558,7 +1563,7 @@ class Dashboard(tk.Toplevel):
             f"Data folder: {config.DATA_DIR}\nLog file: {config.LOG_PATH}\n"
             f"{config.APP_NAME} {config.APP_VERSION}. Everything is stored only on this computer. Only the "
             "name of the program in the foreground is recorded, never window titles or anything you type. "
-            "The database is encrypted and can only be opened by your Windows account on this computer."))
+            f"The database is encrypted and can only be opened by your {system.OS_NAME} account on this computer."))
         info.pack(anchor="w", fill="x", pady=(self.sp(6), 0))
         disclaimer = self._wrap_label(f, text=DISCLAIMER, style="Small.TLabel")
         disclaimer.pack(side="bottom", anchor="w", fill="x")

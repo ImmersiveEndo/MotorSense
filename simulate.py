@@ -70,32 +70,36 @@ def record(conn, start_wall_ns, end_wall_ns):
         return []
     sid, s0 = row
     t0, t1 = start_wall_ns - s0, end_wall_ns - s0
+    import rawstore
     traces = []
     for device_id, info_json in conn.execute("SELECT id, info_json FROM devices").fetchall():
         info = json.loads(info_json or "{}")
-        if "preparsed_hex" in info:
-            axes = info.get("touchpad", {}).get("axes", {})
+        axes = info.get("touchpad", {}).get("axes", {})
+        if "touchpad" in info:
             cpm = (axes.get("x", {}).get("counts_per_mm"), axes.get("y", {}).get("counts_per_mm"))
             if not all(cpm):
                 continue
-            reports = conn.execute("SELECT t_ns, report FROM hid_reports WHERE session_id=? AND device_id=?"
-                                   " AND t_ns BETWEEN ? AND ? ORDER BY rowid", (sid, device_id, t0, t1)).fetchall()
-            if len(reports) < 10:
-                continue
-            from touchpad import TouchpadDecoder
-            dec = TouchpadDecoder(bytes.fromhex(info["preparsed_hex"]))
-            t_ns = np.array([r[0] for r in reports], dtype=np.int64)
-            for st in F.touchpad_strokes(t_ns, [dec.decode(r[1]) for r in reports], cpm):
+            if "preparsed_hex" in info:
+                t_ns, reports = rawstore.read(conn, sid, device_id, "hid", t_from=t0, t_to=t1)
+                if len(reports) < 10:
+                    continue
+                from touchpad import TouchpadDecoder
+                dec = TouchpadDecoder(bytes.fromhex(info["preparsed_hex"]))
+                frames = [dec.decode(r) for r in reports]
+            else:
+                t_rows, rows = rawstore.read(conn, sid, device_id, "touch", t_from=t0, t_to=t1)
+                t_ns, frames = F.touch_frames(t_rows, rows)
+                if len(frames) < 10:
+                    continue
+            for st in F.touchpad_strokes(t_ns, frames, cpm):
                 traces.append(Trace(device_id, "mm", (1 / cpm[0], 1 / cpm[1]), st.t_s, st.x_mm, st.y_mm,
                                     s0 + st.t_ns, [axes["x"].get("size_mm"), axes["y"].get("size_mm")]))
         else:
-            rows = conn.execute("SELECT t_ns, dx, dy, move_flags FROM mouse_events WHERE session_id=? AND device_id=?"
-                                " AND t_ns BETWEEN ? AND ? ORDER BY rowid", (sid, device_id, t0, t1)).fetchall()
+            t_ns, rows = rawstore.read(conn, sid, device_id, "mouse", t_from=t0, t_to=t1)
             if len(rows) < 5:
                 continue
-            a = np.array(rows, dtype=np.int64)
             q = 1 / F.NOMINAL_COUNTS_PER_MM
-            for st in F.mouse_strokes(a[:, 0], a[:, 1], a[:, 2], a[:, 3]):
+            for st in F.mouse_strokes(t_ns, rows[:, 2], rows[:, 3], rows[:, 1]):
                 traces.append(Trace(device_id, "mm_nominal", (q, q), st.t_s, st.x_mm, st.y_mm, s0 + st.t_ns))
     return [tr for tr in traces if len(tr.t) >= 10 and tr.t[-1] - tr.t[0] >= F.MIN_HOLD_S]
 

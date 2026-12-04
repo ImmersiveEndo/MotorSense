@@ -1,0 +1,14 @@
+MotorSense
+Copyright 2026 ImmersiveEndo (https://github.com/ImmersiveEndo)
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+MotorSense is not a medical device. It does not diagnose, treat or monitor any
+disease, and its output must not be used for medical decisions.
+
+The built app bundles third-party open-source components, each under its own
+license: Python (PSF License), NumPy, SciPy and pandas (BSD), Pillow (MIT-CMU),
+pystray (LGPL-3.0), SQLCipher via sqlcipher3 (BSD-style / zlib), keyring (MIT),
+PyObjC (MIT, macOS), python-xlib (LGPL-2.1, Linux), the Windows Runtime
+projections for Python (MIT, Windows) and PyInstaller's bootloader (GPL-2.0
+with an exception that permits distributing bundled apps under any license).

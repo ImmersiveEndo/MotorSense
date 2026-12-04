@@ -69,8 +69,8 @@ def test_test_flags_are_marked_as_testing_and_notified(tmp_path):
 def test_record_reads_mouse_movement_back(tmp_path):
     conn = make_db(tmp_path)
     t = np.arange(0, 3, 0.008)
-    conn.executemany("INSERT INTO mouse_events VALUES (1,?,0,1,0,?,?,0,0,0,0,0)",
-                     [(int((5 + ti) * S), 2, 1) for ti in t])
+    import rawstore
+    rawstore.append(conn, 1, 1, "mouse", [int((5 + ti) * S) for ti in t], [(0, 0, 2, 1, 0, 0, 0, 0, 0)] * len(t))
     conn.commit()
     traces = SIM.record(conn, DAY0 + 4 * S, DAY0 + 9 * S)
     assert len(traces) == 1 and traces[0].units == "mm_nominal"

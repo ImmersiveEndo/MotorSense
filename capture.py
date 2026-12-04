@@ -45,6 +45,7 @@ if sys.platform != "win32":
 
 CAPTURE_VERSION = "1.0"
 
+import rawstore  # noqa: E402
 from schema import DEFAULT_DB, SCHEMA, SCHEMA_VERSION, open_db  # noqa: E402,F401  (re-exported)
 
 FLUSH_INTERVAL_SEC = 0.5     # how often buffered events are committed to disk
@@ -569,6 +570,7 @@ class Capture:
         self.hid_reports_received = 0
         self.events_written = 0
         self.hid_reports_written = 0
+        self.synthetic_moves_skipped = 0
         self.callback_errors = 0
         self.last_error = None
         self.devices = {}          # raw handle -> device name
@@ -770,6 +772,11 @@ class Capture:
             self._last_cursor = (cx, cy)
 
         bflags = m.usButtonFlags
+        if handle == 0 and not bflags:
+            # Movement Windows made up itself (from the touchpad, which is recorded directly,
+            # or automation/remote desktop): not hand movement, so not stored. Clicks are.
+            self.synthetic_moves_skipped += 1
+            return
         bdata = m.usButtonData
         if bflags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL):
             bdata = ctypes.c_short(bdata).value
@@ -888,7 +895,9 @@ class Capture:
         conn = self._conn
         sid = self.session_id
         device_ids = {}
-        events, contexts, hid_rows, key_rows = [], [], [], []
+        raw = rawstore.Writer(sid)
+        contexts, key_rows = [], []
+        n_mouse = n_hid = 0
         last_flush = last_system_check = time.monotonic()
         stopping = False
 
@@ -905,13 +914,15 @@ class Capture:
                 kind = item[0]
                 if kind == "m":
                     _, t_ns, msg_ms, handle, *rest = item
-                    events.append((sid, t_ns, msg_ms, device_ids.get(handle), *rest))
+                    raw.add("mouse", device_ids.get(handle), t_ns, (msg_ms, *rest))
+                    n_mouse += 1
                 elif kind == "k":
                     _, t_ns, handle, hold_ms, flight_ms, is_mod = item
                     key_rows.append((sid, t_ns, device_ids.get(handle), hold_ms, flight_ms, is_mod))
                 elif kind == "h":
                     _, t_ns, handle, report = item
-                    hid_rows.append((sid, t_ns, device_ids.get(handle), report))
+                    raw.add("hid", device_ids.get(handle), t_ns, report)
+                    n_hid += 1
                 elif kind == "c":
                     contexts.append((sid, item[1], item[2], item[3]))
                 elif kind == "d":
@@ -933,18 +944,15 @@ class Capture:
 
             if stopping or now - last_flush >= FLUSH_INTERVAL_SEC:
                 last_flush = now
-                if events:
-                    conn.executemany("INSERT INTO mouse_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", events)
-                    self.events_written += len(events)
-                    events.clear()
+                if len(raw):
+                    raw.flush(conn)
+                    self.events_written += n_mouse
+                    self.hid_reports_written += n_hid
+                    n_mouse = n_hid = 0
                 if key_rows:
                     conn.executemany("INSERT INTO key_events VALUES (?,?,?,?,?,?)", key_rows)
                     self.key_events_written += len(key_rows)
                     key_rows.clear()
-                if hid_rows:
-                    conn.executemany("INSERT INTO hid_reports VALUES (?,?,?,?)", hid_rows)
-                    self.hid_reports_written += len(hid_rows)
-                    hid_rows.clear()
                 if contexts:
                     conn.executemany("INSERT INTO context_events VALUES (?,?,?,?)", contexts)
                     contexts.clear()

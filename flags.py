@@ -226,18 +226,21 @@ def build_clip(conn, session_id, device_id, start_wall_ns, end_wall_ns):
     t1 = end_wall_ns - row[0] + int(CLIP_PAD_S * 1e9)
     info = json.loads(dev[1] or "{}")
 
-    if "preparsed_hex" in info:
-        from touchpad import TouchpadDecoder
-        reports = conn.execute("SELECT t_ns, report FROM hid_reports WHERE session_id=? AND device_id=?"
-                               " AND t_ns BETWEEN ? AND ? ORDER BY rowid",
-                               (session_id, device_id, t0, t1)).fetchall()
-        if len(reports) < 5:
-            return None
+    import rawstore
+    is_touch = "touchpad" in info and "preparsed_hex" not in info       # macOS / Linux contacts
+    if "preparsed_hex" in info or is_touch:
         axes = info.get("touchpad", {}).get("axes", {})
         cpm = (axes["x"]["counts_per_mm"], axes["y"]["counts_per_mm"])
-        dec = TouchpadDecoder(bytes.fromhex(info["preparsed_hex"]))
-        decoded = [dec.decode(r) for _, r in reports]
-        t_ns = np.array([r[0] for r in reports], dtype=np.int64)
+        if is_touch:
+            t_rows, rows = rawstore.read(conn, session_id, device_id, "touch", t_from=t0, t_to=t1)
+            t_ns, decoded = F.touch_frames(t_rows, rows)
+        else:
+            from touchpad import TouchpadDecoder
+            t_ns, reports = rawstore.read(conn, session_id, device_id, "hid", t_from=t0, t_to=t1)
+            dec = TouchpadDecoder(bytes.fromhex(info["preparsed_hex"]))
+            decoded = [dec.decode(r) for r in reports]
+        if len(decoded) < 5:
+            return None
         hw = F.hardware_times(t_ns, [d["scan_time"] for d in decoded])
         t, x, y = [], [], []
         for ti, d in zip(hw, decoded):
@@ -249,16 +252,15 @@ def build_clip(conn, session_id, device_id, start_wall_ns, end_wall_ns):
         units, first_ns = "mm", int(t_ns[0])
         size = [axes["x"].get("size_mm"), axes["y"].get("size_mm")]
     else:
-        rows = conn.execute("SELECT t_ns, dx, dy FROM mouse_events WHERE session_id=? AND device_id IS ?"
-                            " AND t_ns BETWEEN ? AND ? ORDER BY rowid",
-                            (session_id, device_id, t0, t1)).fetchall()
+        t_rows, rows = rawstore.read(conn, session_id, device_id, "mouse", t_from=t0, t_to=t1)
+        moving = (rows[:, 2] != 0) | (rows[:, 3] != 0)
+        t_rows, rows = t_rows[moving], rows[moving]
         if len(rows) < 5:
             return None
-        arr = np.array(rows, dtype=np.int64)
-        first_ns = int(arr[0, 0])
-        t = list((arr[:, 0] - first_ns) / 1e9)
-        x = list(np.cumsum(arr[:, 1]) / F.NOMINAL_COUNTS_PER_MM)
-        y = list(np.cumsum(arr[:, 2]) / F.NOMINAL_COUNTS_PER_MM)
+        first_ns = int(t_rows[0])
+        t = list((t_rows - first_ns) / 1e9)
+        x = list(np.cumsum(rows[:, 2]) / F.NOMINAL_COUNTS_PER_MM)
+        y = list(np.cumsum(rows[:, 3]) / F.NOMINAL_COUNTS_PER_MM)
         units, size = "mm_nominal", None
     if len(t) < 5:
         return None

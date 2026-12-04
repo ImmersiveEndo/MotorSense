@@ -190,7 +190,11 @@ def _mouse_reach_rows(start_ns, length_mm=40.0, duration=0.4):
 
 
 def _insert_mouse(conn, rows):
-    conn.executemany("INSERT INTO mouse_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    """rows shaped like the old one-row-per-event table: (sid, t, msg, device, flags, dx, dy, ...)."""
+    import rawstore
+    rows = sorted(rows, key=lambda r: r[1])
+    rawstore.append(conn, rows[0][0], rows[0][3], "mouse", [r[1] for r in rows],
+                    [(r[2], *r[4:]) for r in rows])
     conn.commit()
 
 

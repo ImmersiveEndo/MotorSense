@@ -36,6 +36,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.signal import butter, detrend, find_peaks, savgol_filter, sosfiltfilt, welch
 
+import rawstore
 from schema import DEFAULT_DB, open_db
 
 EXTRACTOR_VERSION = 2   # 2: movements.path_speed
@@ -136,7 +137,7 @@ CREATE TABLE IF NOT EXISTS clicks (
 CREATE TABLE IF NOT EXISTS extract_state (
     session_id INTEGER NOT NULL,
     source     TEXT NOT NULL,   -- 'hid:<device_id>' | 'mouse:<device_id>'
-    last_rowid INTEGER NOT NULL,
+    last_t_ns  INTEGER NOT NULL,    -- session-relative time of the last raw event processed
     PRIMARY KEY (session_id, source)
 );
 """
@@ -452,14 +453,14 @@ def _ensure_schema(conn, rebuild):
 
 
 def _state(conn, sid, source):
-    row = conn.execute("SELECT last_rowid FROM extract_state WHERE session_id=? AND source=?",
+    row = conn.execute("SELECT last_t_ns FROM extract_state WHERE session_id=? AND source=?",
                        (sid, source)).fetchone()
-    return row[0] if row else 0
+    return row[0] if row else -1
 
 
-def _save_state(conn, sid, source, rowid):
+def _save_state(conn, sid, source, t_ns):
     conn.execute("INSERT INTO extract_state VALUES (?, ?, ?) ON CONFLICT(session_id, source)"
-                 " DO UPDATE SET last_rowid=excluded.last_rowid", (sid, source, rowid))
+                 " DO UPDATE SET last_t_ns=excluded.last_t_ns", (sid, source, int(t_ns)))
 
 
 def _insert_stroke_features(conn, sid, device_id, source, units, start_wall_ns, stroke, app_at, counts):
@@ -493,13 +494,12 @@ def _extract_touchpad(conn, sid, device_id, info, start_wall_ns, is_open, app_at
     cpm = (axes.get("x", {}).get("counts_per_mm"), axes.get("y", {}).get("counts_per_mm"))
     if not all(cpm) or "preparsed_hex" not in info:
         return
-    rows = conn.execute("SELECT rowid, t_ns, report FROM hid_reports WHERE session_id=? AND device_id=?"
-                        " AND rowid > ? ORDER BY rowid", (sid, device_id, _state(conn, sid, source))).fetchall()
-    if not rows:
+    times, reports = rawstore.read(conn, sid, device_id, "hid", after=_state(conn, sid, source))
+    if not len(times):
         return
     decoder = TouchpadDecoder(bytes.fromhex(info["preparsed_hex"]))
-    decoded = [decoder.decode(r[2]) for r in rows]
-    end = len(rows)
+    decoded = [decoder.decode(r) for r in reports]
+    end = len(times)
     if is_open:
         # Only process up to the last moment no finger was down, so a touch
         # that's still in progress is left for the next run.
@@ -507,21 +507,54 @@ def _extract_touchpad(conn, sid, device_id, info, start_wall_ns, is_open, app_at
         if not lifted:
             return
         end = lifted[-1] + 1
-    t_ns = np.array([r[1] for r in rows[:end]], dtype=np.int64)
-    for stroke in touchpad_strokes(t_ns, decoded[:end], cpm):
+    for stroke in touchpad_strokes(times[:end], decoded[:end], cpm):
         _insert_stroke_features(conn, sid, device_id, "touchpad", "mm", start_wall_ns, stroke, app_at, counts)
-    _save_state(conn, sid, source, rows[end - 1][0])
+    _save_state(conn, sid, source, times[end - 1])
+
+
+def touch_frames(t_ns, rows):
+    """macOS / Linux contact rows (one per finger per frame, rawstore.TOUCH_COLS) -> (frame times,
+    frames shaped like touchpad.py's decoded reports). A row with contact -1 is an empty frame
+    (every finger lifted)."""
+    times, frames = [], []
+    for i in range(len(t_ns)):
+        if not frames or t_ns[i] != times[-1]:
+            times.append(t_ns[i])
+            frames.append({"scan_time": None, "contacts": []})
+        contact, x, y, tip = (int(v) for v in rows[i])
+        if contact >= 0:
+            frames[-1]["contacts"].append({"id": contact, "x": x, "y": y, "tip": bool(tip), "confidence": True})
+    return np.array(times, dtype=np.int64), frames
+
+
+def _extract_touch(conn, sid, device_id, info, start_wall_ns, is_open, app_at, counts):
+    source = f"touch:{device_id}"
+    axes = info.get("touchpad", {}).get("axes", {})
+    cpm = (axes.get("x", {}).get("counts_per_mm"), axes.get("y", {}).get("counts_per_mm"))
+    if not all(cpm):
+        return
+    t_ns, rows = rawstore.read(conn, sid, device_id, "touch", after=_state(conn, sid, source))
+    if not len(t_ns):
+        return
+    times, frames = touch_frames(t_ns, rows)
+    end = len(frames)
+    if is_open:
+        lifted = [i for i, f in enumerate(frames) if not any(c["tip"] for c in f["contacts"])]
+        if not lifted:
+            return
+        end = lifted[-1] + 1
+    for stroke in touchpad_strokes(times[:end], frames[:end], cpm):
+        _insert_stroke_features(conn, sid, device_id, "touchpad", "mm", start_wall_ns, stroke, app_at, counts)
+    # Everything up to and including the last row of the last processed frame.
+    _save_state(conn, sid, source, times[end - 1])
 
 
 def _extract_mouse(conn, sid, device_id, name, start_wall_ns, is_open, app_at, counts):
     source = f"mouse:{device_id}"
-    rows = np.array(conn.execute(
-        "SELECT rowid, t_ns, dx, dy, move_flags, button_flags FROM mouse_events WHERE session_id=?"
-        " AND device_id IS ? AND rowid > ? ORDER BY rowid",
-        (sid, device_id, _state(conn, sid, source))).fetchall(), dtype=np.int64).reshape(-1, 6)
+    t_ns, rows = rawstore.read(conn, sid, device_id, "mouse", after=_state(conn, sid, source))
     if len(rows) == 0:
         return
-    rowid, t_ns, dx, dy, mflags, bflags = rows.T
+    dx, dy, mflags, bflags = rows[:, 2], rows[:, 3], rows[:, 1], rows[:, 4]
     end = len(rows)
     if is_open:
         # Cut at the last silence that isn't in the middle of a button press.
@@ -558,7 +591,7 @@ def _extract_mouse(conn, sid, device_id, name, start_wall_ns, is_open, app_at, c
         conn.execute("INSERT INTO clicks (session_id, device_id, wall_ns, button, hold_ms, interval_ms, app)"
                      " VALUES (?,?,?,?,?,?,?)", (sid, device_id, wall, button, hold_ms, interval, app_at(t)))
         counts["clicks"] += 1
-    _save_state(conn, sid, source, int(rowid[end - 1]))
+    _save_state(conn, sid, source, t_ns[end - 1])
 
 
 def extract(db_path=DEFAULT_DB, rebuild=False, now_wall_ns=None):
@@ -572,12 +605,13 @@ def extract(db_path=DEFAULT_DB, rebuild=False, now_wall_ns=None):
     for sid, start_ns, end_ns in conn.execute("SELECT id, start_wall_ns, end_wall_ns FROM sessions").fetchall():
         is_open = end_ns is None or now - end_ns < SESSION_OPEN_GRACE_NS
         app_at = _AppLookup(conn, sid)
-        for (device_id,) in conn.execute("SELECT DISTINCT device_id FROM hid_reports WHERE session_id=?",
-                                         (sid,)).fetchall():
+        for device_id in rawstore.devices(conn, sid, "hid"):
             name, info = devices.get(device_id, (None, {}))
             _extract_touchpad(conn, sid, device_id, info, start_ns, is_open, app_at, counts)
-        for (device_id,) in conn.execute("SELECT DISTINCT device_id FROM mouse_events WHERE session_id=?",
-                                         (sid,)).fetchall():
+        for device_id in rawstore.devices(conn, sid, "touch"):
+            name, info = devices.get(device_id, (None, {}))
+            _extract_touch(conn, sid, device_id, info, start_ns, is_open, app_at, counts)
+        for device_id in rawstore.devices(conn, sid, "mouse"):
             name, _ = devices.get(device_id, (None, {}))
             _extract_mouse(conn, sid, device_id, name, start_ns, is_open, app_at, counts)
         conn.commit()

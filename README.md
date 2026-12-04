@@ -1,24 +1,51 @@
 # MotorSense
 
-A background Windows app that learns how you normally use your mouse,
-touchpad and (optionally) keyboard, and points out sustained changes in
-movement over time, such as resting tremor, slowing, or less smooth movement.
-It is not a medical device and cannot diagnose anything.
+A background app that learns how you normally use your mouse, touchpad and
+(optionally) keyboard, and points out sustained changes in movement over
+time, such as resting tremor, slowing, or less smooth movement. It is not a
+medical device and cannot diagnose anything.
 
-> **Platforms:** MotorSense currently runs on **Windows 10 and 11** (x64 and
-> ARM64). macOS and Linux support is coming soon: most of the app already
-> works there and is tested on both, and only input recording is left to
-> write (see [macOS and Linux](#macos-and-linux)).
+> **Platforms:** **Windows 10 and 11** (x64 and ARM64) is the main, fully
+> tested version. **macOS** (Apple Silicon and Intel) and **Linux** (x64 and
+> ARM64) builds are new and still being tested on real hardware: they are
+> built and checked automatically, but please report anything that doesn't
+> work (see [macOS and Linux](#macos-and-linux)).
+
+## Download
+
+Get the latest version from the
+[Releases page](https://github.com/ImmersiveEndo/MotorSense/releases/latest):
+
+| System | File | How to install |
+|---|---|---|
+| Windows (most PCs) | `MotorSense-Setup-<version>-x64.exe` | Run it. No administrator rights needed. |
+| Windows on ARM | `MotorSense-Setup-<version>-arm64.exe` | Run it. |
+| Windows, no install | `MotorSense-portable-x64.exe` | Run it from anywhere. |
+| Mac with Apple Silicon (M1 and later) | `MotorSense-<version>-macos-arm64.dmg` | Open it and drag MotorSense into Applications. |
+| Mac with Intel | `MotorSense-<version>-macos-x64.dmg` | The same. |
+| Linux | `MotorSense-<version>-linux-x64.tar.gz` (or `-arm64`) | Unpack it and run `./install.sh`. |
+
+None of them needs anything else installed. The apps aren't signed with a
+paid certificate yet, so the first time:
+
+- **Windows** may show "Windows protected your PC": click *More info*, then
+  *Run anyway*.
+- **macOS** says it "can't be opened" or "can't check it for malicious
+  software": open *System Settings > Privacy & Security*, scroll down and
+  click *Open Anyway* (or right-click the app and choose *Open*). Then allow
+  MotorSense under *Input Monitoring* when asked, and quit and reopen it.
+- **Linux**: MotorSense needs to read your mouse and touchpad. `install.sh`
+  tells you if one more step is needed: `sudo usermod -aG input $USER`, then
+  sign out and back in.
 
 ## Using it
 
-Install with `dist\MotorSense-Setup-<version>-<arch>.exe`. It needs no
-administrator rights, adds a Start menu entry, and starts MotorSense when you
-sign in so it doesn't depend on anyone remembering to open it (this can be
-turned off in Settings, and stays off through updates). `dist\MotorSense-portable-<arch>.exe` is a single-file version,
-and `python app.py` runs it from source. Neither needs anything else
-installed. MotorSense lives in the system tray; click the icon to open the
-dashboard, whose pages are listed down the left:
+The installer adds MotorSense to the Start menu (or Applications, or your app
+menu) and starts it when you sign in, so it doesn't depend on anyone
+remembering to open it (this can be turned off in Settings, and stays off
+through updates). `python app.py` runs it from source. MotorSense lives in the
+system tray (the menu bar on a Mac); click the icon to open the dashboard,
+whose pages are listed down the left:
 
 - **Overview**: current status (for the first ~3 weeks it is learning your
   normal patterns, and nothing is reported as a trend), plus **Report for
@@ -38,13 +65,14 @@ dashboard, whose pages are listed down the left:
 - **Apps**: what kind of program each one is, whether its time is analysed,
   and who decided. Change anything that's wrong.
 - **Settings**: appearance (light / dark / high-contrast themes, or match
-  Windows; three text sizes with bigger click targets; readable and
-  dyslexia-friendly fonts; replays that don't autoplay), start with Windows,
+  the system; three text sizes with bigger click targets; readable and
+  dyslexia-friendly fonts; replays that don't autoplay), start at sign-in,
   notifications, typing rhythm, raw-data retention, delete all data, and
   **Test tremor detection** (below).
 
-Notifications are real Windows notifications: they stay in the notification
-centre (Win+N), and clicking one opens the right tab. While something is full
+On Windows, notifications are real Windows notifications: they stay in the
+notification centre (Win+N), and clicking one opens the right tab. On macOS and
+Linux they are the system's ordinary notifications. While something is full
 screen (a video, a game, a presentation) Windows would only drop them silently
 into the notification centre, so MotorSense holds them back and shows them as
 soon as the screen is free.
@@ -136,10 +164,12 @@ presses (the "sequence effect" that clinicians look for in tapping).
 
 ### Privacy
 
-- Everything stays on this computer: `%LOCALAPPDATA%\MotorSense` for the
-  installed app, `.\data` when run from source.
+- Everything stays on this computer: `%LOCALAPPDATA%\MotorSense` on Windows,
+  `~/Library/Application Support/MotorSense` on a Mac,
+  `~/.local/share/MotorSense` on Linux, `./data` when run from source.
 - The database is encrypted (SQLCipher, AES-256). Its key is protected by
-  Windows (DPAPI), so only your Windows account on this computer can open it.
+  Windows (DPAPI), the macOS Keychain or the Linux keyring (GNOME Keyring /
+  KWallet), so only your account on this computer can open it.
   This protects copies of the file (backups, cloud sync, a lost drive). It
   can't protect against software already running as you.
 - Only the name of the program in the foreground is recorded (plus whether
@@ -149,20 +179,31 @@ presses (the "sequence effect" that clinicians look for in tapping).
 - Typing rhythm is opt-in and records key hold and gap times only. Which
   keys were pressed is never stored.
 
+### Disk space
+
+Raw input is stored compressed, about 4 bytes per event (a touchpad reports
+~125 times a second while a finger is on it): roughly 5 MB per day of normal
+use. It's kept for 30 days by default (Settings > raw-data retention, 7 days
+minimum), so the data folder levels off at around 150 MB; the space is given
+back to the disk as old data is deleted. What's kept long-term (movement
+measurements, flags and their replay clips, daily trends) is a few MB per
+year. Older versions stored about ten times as much; updating converts the
+existing data automatically.
+
 ## How it works
 
 | Stage | File | What it does |
 |---|---|---|
-| Capture | `capture.py`, `touchpad.py` | Raw mouse reports (before pointer acceleration), precision-touchpad finger contacts (mm, hardware timestamps), optional keystroke timing |
-| Storage | `schema.py`, `db.py` | Database layout; encrypted SQLite (SQLCipher, key protected by DPAPI on Windows or the system keychain on macOS / Linux), automatic encryption of older databases |
+| Capture | `capture.py` (Windows), `capture_mac.py`, `capture_linux.py`, `capture_common.py`, `touchpad.py` | Raw mouse reports (before pointer acceleration), touchpad finger contacts (mm, hardware timestamps), optional keystroke timing |
+| Storage | `schema.py`, `db.py`, `rawstore.py`, `maintenance.py` | Database layout; encrypted SQLite (SQLCipher, key protected by DPAPI on Windows or the system keychain on macOS / Linux); raw input in compressed chunks; retention and giving space back |
 | Features | `features.py` | Splits input into movements, rests (holds) and clicks. Measures speed, smoothness, corrections and 4-12 Hz tremor |
 | Baseline | `baseline.py`, `diary.py` | Daily values per time of day. A generic baseline is blended into a personal one as history builds up. CUSUM change detection against the last 7-90 days and against your first month. Diary-excluded days are left out |
 | Context | `context.py` | What kind of app was in use at each moment (everyday, chat, video, launcher, game, drawing, remote, left out), the game-detection model and its questions |
 | Flags | `flags.py`, `model.py` | "Likely" / "uncertain" tremor moments with replay clips, trend flags, review feedback, and a personal logistic-regression model trained on your answers |
 | Testing | `simulate.py` | Simulated tremor added to a recording of your own finger, run through the real detector (Settings > Test tremor detection) |
 | Report | `report.py` | Self-contained printable HTML summary for a clinician |
-| App | `app.py`, `dashboard.py`, `notifier.py`, `themes.py`, `config.py`, `system.py`, `shortcuts.py`, `maintenance.py`, `icon.py` | Tray app, scheduled analysis, Windows notifications, dashboard and themes, OS differences (open files, dark mode, start at login), raw-data retention |
-| Packaging | `build.py`, `installer.iss`, `requirements-app.txt`, `.github/workflows/build.yml` | Clean-environment PyInstaller build, Inno Setup installer, x64 + native ARM64 CI builds |
+| App | `app.py`, `dashboard.py`, `notifier.py`, `themes.py`, `config.py`, `system.py`, `shortcuts.py`, `icon.py` | Tray app, scheduled analysis, notifications, dashboard and themes, OS differences (recorder, single instance, open files, dark mode, start at login) |
+| Packaging | `build.py`, `installer.iss`, `requirements-app.txt`, `.github/workflows/build.yml` | Clean-environment PyInstaller build: Windows installer (Inno Setup) and portable exe, macOS `.dmg`, Linux `.tar.gz`; CI builds every platform natively and publishes releases |
 
 Debug tools: `python capture.py` (record only), `python dbstats.py` (data
 quality), `python features.py --summary` (daily feature summary),
@@ -175,35 +216,34 @@ pip install -r requirements.txt
 python -m pytest tests          # known-answer signals, months of simulated users, encryption,
                                 # diary, keystroke pairing, personal model, report, themes
 python app.py --selftest        # start everything, analyse once, open the UI, exit
-python build.py --test          # build the installer + portable exe; silently install,
-                                # self-test and uninstall; self-test the portable exe
+python build.py --test          # build for this platform and self-test it (Windows: silently
+                                # install, self-test and uninstall; self-test the portable exe)
 ```
 
 Pushing to GitHub runs `.github/workflows/build.yml`, which tests and builds
-native x64 and ARM64 versions and attaches them to the run. It assumes this
-folder is the repository root.
+every platform natively (Windows x64 / ARM64, macOS Apple Silicon / Intel,
+Linux x64 / ARM64) and attaches the results to the run. Pushing a version tag
+(`git tag v0.5.0 && git push --tags`) also publishes them as a GitHub release.
 
 ## macOS and Linux
 
-Started, not finished. Everything except input capture is now portable: the
-analysis, database (the key goes into macOS Keychain or GNOME Keyring /
-KWallet), settings, start at login (a LaunchAgent / an XDG autostart entry)
-and dashboard. CI runs the tests on Ubuntu and macOS as well as Windows. What
-each platform still needs:
+New in 0.5.0. Everything apart from input recording was already shared; each
+platform now has its own recorder, writing exactly the same data, so the
+analysis, flags, trends and reports are identical everywhere.
 
-| | macOS | Linux |
+| | macOS (`capture_mac.py`) | Linux (`capture_linux.py`) |
 |---|---|---|
-| Mouse | Quartz event tap (`CGEventTapCreate`, listen-only) for deltas, buttons and timestamps; needs the Input Monitoring permission | `evdev` (`/dev/input/event*`): raw relative motion with kernel timestamps, works on X11 and Wayland; the user must be in the `input` group (or a small udev rule) |
-| Touchpad | `IOHIDManager` or the private MultitouchSupport framework for finger contacts | `evdev` multitouch (`ABS_MT_*`) gives finger positions in device units with their resolution in mm |
-| Keyboard timing | the same event tap (key down / up only) | `evdev` key events |
-| App in front | `NSWorkspace.frontmostApplication` | X11: `_NET_ACTIVE_WINDOW`; Wayland deliberately hides it (a GNOME / KDE extension can report it) |
-| Games list | Steam / Epic / GOG install folders | Steam / Lutris / Heroic folders, Proton (`steam_app_*`) process names |
-| Notifications | `UNUserNotificationCenter` (needs a signed app bundle) | `notify-send` / D-Bus |
-| Packaging | PyInstaller `.app` in a notarised `.dmg` (needs an Apple developer account) | AppImage or Flatpak (Flatpak's sandbox blocks `/dev/input`, so AppImage / .deb first) |
+| Touchpad | Every finger's position from Apple's MultitouchSupport framework, converted to mm with the trackpad's own size | Kernel multitouch events (`/dev/input`, `ABS_MT_*`): finger positions with the device's units per mm, kernel timestamps; works on X11 and Wayland |
+| Mouse | Listen-only Quartz event tap (pointer deltas, buttons, wheel) | Raw relative motion from `/dev/input`, before acceleration |
+| Keyboard timing (opt-in) | The same event tap (key down / up times only) | `/dev/input` key events (times only) |
+| Permission | *Input Monitoring* (asked on first start); trackpad recording works without it | Membership of the `input` group |
+| App in front | `NSWorkspace` | X11 `_NET_ACTIVE_WINDOW`; Wayland hides this from other programs, so there everything counts as ordinary use (use Gaming mode for games) |
+| Notifications | System notifications | `notify-send` |
+| Tray | Menu bar | System tray; desktops without one (GNOME without the AppIndicator extension) keep the window open instead |
 
-Each backend writes the same tables (`schema.py`), so features, flags and
-trends need no changes. They need real Macs and Linux PCs (a laptop
-touchpad and a mouse each) to develop and test on.
+Still to do: testing on more real Macs and Linux PCs; a signed and notarised
+macOS app (needs an Apple developer account); recognising full-screen and
+mouse-capturing games automatically on macOS; Flatpak / .deb packages.
 
 ## Known limitations
 
@@ -217,4 +257,12 @@ touchpad and a mouse each) to develop and test on.
   per year (measured with the 10 movement features; typing adds two more).
 - Mouse distances assume 800 CPI (software can't read a mouse's CPI). Each
   device is only ever compared with itself.
-- The ARM64 build is produced by CI but hasn't been run on a physical ARM PC.
+- The ARM64 Windows build and the macOS and Linux builds are built and
+  self-tested by CI but haven't yet been run by real users on those machines.
+
+## License
+
+MotorSense is open source under the [Apache License 2.0](LICENSE): you can use,
+change and share it, including commercially, as long as you keep the license
+and copyright notices (see [NOTICE](NOTICE)). It comes with no warranty, and it
+is not a medical device.

@@ -51,13 +51,8 @@ def setup_logging():
 
 
 def acquire_single_instance():
-    """Returns a mutex handle, or None if MotorSense is already running."""
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateMutexW.restype = ctypes.c_void_p
-    handle = kernel32.CreateMutexW(None, False, f"Local\\{config.APP_NAME}-single-instance")
-    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
-        return None
-    return handle
+    """True if this is the only copy of MotorSense running."""
+    return system.acquire_single_instance(config.DATA_DIR, config.APP_NAME)
 
 
 _OPEN_EVENT = f"Local\\{config.APP_NAME}-open"
@@ -66,6 +61,14 @@ _OPEN_REQUEST = os.path.join(config.DATA_DIR, "open-request.txt")
 
 def signal_running_instance(tab=None):
     """Ask the copy that's already running to show its window (at `tab`). True if it was told."""
+    if not system.IS_WINDOWS:
+        # The running copy checks for this file every second (see _listen_for_open_requests).
+        try:
+            with open(_OPEN_REQUEST, "w", encoding="utf-8") as f:
+                f.write(tab or "overview")
+            return True
+        except OSError:
+            return False
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.OpenEventW.restype = ctypes.c_void_p
     handle = kernel32.OpenEventW(0x0002, False, _OPEN_EVENT)          # EVENT_MODIFY_STATE
@@ -84,8 +87,9 @@ def signal_running_instance(tab=None):
 class App:
     def __init__(self):
         # Must come before any window (tkinter, tray) is created.
-        from capture import enable_dpi_awareness
-        enable_dpi_awareness()
+        if system.IS_WINDOWS:
+            from capture import enable_dpi_awareness
+            enable_dpi_awareness()
 
         self.settings = config.load_settings()
         self.capture = None
@@ -102,6 +106,7 @@ class App:
         self._last_baseline = 0.0
         self._last_prune = 0.0
         self.icon = None
+        self.no_tray = False
         self.root = None
         self.db_reset_notice = False
         self.dashboard = None
@@ -133,7 +138,7 @@ class App:
             open_db(config.DB_PATH).close()
 
     def start_capture(self):
-        from capture import Capture
+        Capture = system.capture_class()
         try:
             self.capture = Capture(config.DB_PATH,
                                    keyboard=bool(self.settings.get("keystroke_timing"))).start()
@@ -220,6 +225,10 @@ class App:
                                  (json.dumps(self.status, default=str),))
                     conn.commit()
                     self._last_baseline = now
+                try:
+                    maintenance.compact(conn)
+                except Exception:
+                    log.exception("Could not compact raw input")
                 if now - self._last_prune >= PRUNE_INTERVAL_S:
                     pruned = maintenance.prune_raw(conn, int(self.settings["raw_retention_days"]))
                     if pruned:
@@ -272,6 +281,16 @@ class App:
 
     def _listen_for_open_requests(self):
         """Another launch of MotorSense (Start menu, a notification click) asks us to show the window."""
+        if not system.IS_WINDOWS:
+            while not self._stop.wait(1.0):
+                try:
+                    with open(_OPEN_REQUEST, encoding="utf-8") as f:
+                        tab = f.read().strip() or None
+                    os.remove(_OPEN_REQUEST)
+                except OSError:
+                    continue
+                self.ui_queue.put(("open", tab))
+            return
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateEventW.restype = ctypes.c_void_p
         handle = kernel32.CreateEventW(None, False, False, _OPEN_EVENT)   # auto-reset
@@ -294,18 +313,21 @@ class App:
     def _toast(self, title, body, tab=None):
         """A real Windows notification (kept in the notification centre); balloon if that fails."""
         try:
-            import notifier
-            notifier.show(title, body, tab)
+            if system.IS_WINDOWS:
+                import notifier
+                notifier.show(title, body, tab)
+            else:
+                system.notify(title, body)
             return
         except Exception:
-            log.exception("Windows notification failed; using a tray balloon instead")
+            log.exception("System notification failed; using a tray balloon instead")
         if self.icon is not None:
             self.icon.notify(body, title)
 
     HOLD_CHECK_S = 15
 
     def notify(self, notes):
-        if not notes or not self.settings.get("notifications", True) or self.icon is None:
+        if not notes or not self.settings.get("notifications", True) or (self.icon is None and not self.no_tray):
             return
         # Windows hides banners while something is full screen (a video, a game), so the flag would
         # sit unseen in the notification centre. Keep it until the screen is free instead.
@@ -400,6 +422,9 @@ class App:
     def refresh_tray(self):
         if self.icon is None:
             return
+        if system.IS_MAC and threading.current_thread() is not threading.main_thread():
+            self.ui_queue.put(("tray",))             # AppKit may only be touched from the main thread
+            return
         from icon import make_icon
         state = self.tray_state()
         self.icon.icon = make_icon(64, state)
@@ -427,7 +452,10 @@ class App:
             pystray.MenuItem("Quit", lambda: post(("quit",))),
         )
         self.icon = pystray.Icon(config.APP_NAME, make_icon(64, self.tray_state()), config.APP_NAME, menu)
-        threading.Thread(target=self.icon.run, name="tray", daemon=True).start()
+        if system.IS_MAC:
+            self.icon.run_detached()                 # the menu bar item lives on Tk's main-thread loop
+        else:
+            threading.Thread(target=self.icon.run, name="tray", daemon=True).start()
 
     # ---- UI thread -------------------------------------------------------
 
@@ -440,7 +468,7 @@ class App:
     def _first_run(self):
         from tkinter import messagebox
         self.open_dashboard("overview")
-        startup = ("It starts automatically when you sign in to Windows, so it keeps learning without you "
+        startup = (f"It starts automatically when you sign in to {system.OS_NAME}, so it keeps learning without you "
                    "having to remember to open it. You can turn that off in Settings.\n\n"
                    if config.is_startup_enabled() else "")
         messagebox.showinfo(
@@ -448,7 +476,7 @@ class App:
             "Welcome to MotorSense.\n\nIt runs quietly in the system tray and learns how you normally use "
             "your mouse and touchpad, so it can point out sustained changes over time. Everything stays on "
             "this computer.\n\n" + startup +
-            "Closing this window keeps it running in the tray. You can change its appearance (theme, "
+            "Closing this window keeps it running in the " + ("menu bar." if system.IS_MAC else "tray.") + " You can change its appearance (theme, "
             "text size, font) in Settings.",
             parent=self.dashboard)
         self.settings["first_run_done"] = True
@@ -491,6 +519,8 @@ class App:
                         self.dashboard.destroy()
                     self.dashboard = None
                     self.open_dashboard(action[1] if len(action) > 1 else None)
+                elif kind == "tray":
+                    self.refresh_tray()
                 elif kind == "call":                  # work finished on another thread
                     action[1]()
                 elif kind == "simulate":
@@ -514,7 +544,10 @@ class App:
         self._wake.set()
         self.stop_capture()
         if self.icon is not None:
-            self.icon.stop()
+            try:
+                self.icon.stop()
+            except Exception:
+                pass
         self.root.destroy()
 
     def delete_all_data(self):
@@ -544,16 +577,26 @@ class App:
 
         self.open_database_safely()
         self.start_capture()
-        self._build_tray()
+        try:
+            self._build_tray()
+        except Exception:
+            # Some Linux desktops (GNOME without an extension) have no tray: keep the window
+            # instead, minimised rather than hidden when closed.
+            log.exception("No system tray; MotorSense will keep its window open instead")
+            self.icon = None
+            self.no_tray = True
+            if not selftest:
+                self.ui_queue.put(("open", "overview"))
         threading.Thread(target=self._analysis_loop, name="analysis", daemon=True).start()
         if not selftest:
             threading.Thread(target=self._listen_for_open_requests, name="open-requests", daemon=True).start()
             threading.Thread(target=self._release_held_loop, name="held-notifications", daemon=True).start()
-            try:
-                import notifier
-                notifier.register()
-            except Exception:
-                log.exception("Could not register for Windows notifications")
+            if system.IS_WINDOWS:
+                try:
+                    import notifier
+                    notifier.register()
+                except Exception:
+                    log.exception("Could not register for Windows notifications")
             if self.start_tab:
                 self.ui_queue.put(("open", self.start_tab))
 
@@ -585,20 +628,22 @@ def main():
     parser.add_argument("--selftest", action="store_true", help="start, run one analysis, open the UI, exit")
     parser.add_argument("link", nargs="?", help="motorsense:<tab> link, e.g. from clicking a notification")
     args = parser.parse_args()
-    import notifier
-    link_tab = notifier.tab_from_link(args.link)
+    link_tab = None
+    if args.link and args.link.lower().startswith("motorsense:"):
+        tab = args.link.split(":", 1)[1].strip("/ ").lower()
+        link_tab = tab if tab in ("overview", "flags", "trends", "diary", "apps", "settings") else None
 
     setup_logging()
-    mutex = acquire_single_instance()
-    if mutex is None:
+    if not acquire_single_instance():
         if args.selftest:
             print("SELFTEST FAILED: already running", flush=True)
             return
         # Already running: show its window instead (Start menu shortcut, notification click).
         if not signal_running_instance(link_tab or "overview"):
-            system.message_box(f"{config.APP_NAME} is already running. Look for its icon in "
-                                                   "the system tray (you may need to click the ^ arrow).",
-                                             config.APP_NAME, 0x40)
+            system.message_box(f"{config.APP_NAME} is already running. Look for its icon in the "
+                               + ("system tray (you may need to click the ^ arrow)." if system.IS_WINDOWS
+                                  else "menu bar." if system.IS_MAC else "system tray."),
+                               config.APP_NAME, 0x40)
         return
     log.info("%s %s starting (data: %s)", config.APP_NAME, config.APP_VERSION, config.DATA_DIR)
     try:

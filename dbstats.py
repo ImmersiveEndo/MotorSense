@@ -11,6 +11,7 @@ from collections import Counter
 import numpy as np
 
 import db
+import rawstore
 from schema import DEFAULT_DB
 
 RI_MOUSE_LEFT_DOWN = 0x0001
@@ -23,9 +24,8 @@ CONTINUOUS_GAP_NS = 50_000_000   # gaps shorter than this count as "still moving
 
 def describe_touchpad(conn, sid):
     """Decode the session's touchpad HID reports and check their quality."""
-    devices = conn.execute(
-        "SELECT DISTINCT h.device_id, d.info_json FROM hid_reports h JOIN devices d ON d.id = h.device_id"
-        " WHERE h.session_id=?", (sid,)).fetchall()
+    devices = [(d, conn.execute("SELECT info_json FROM devices WHERE id=?", (d,)).fetchone()[0])
+               for d in rawstore.devices(conn, sid, "hid")]
     for device_id, info_json in devices:
         info = json.loads(info_json)
         if "preparsed_hex" not in info:
@@ -33,9 +33,8 @@ def describe_touchpad(conn, sid):
         from touchpad import TouchpadDecoder
         decoder = TouchpadDecoder(bytes.fromhex(info["preparsed_hex"]))
         axes = info.get("touchpad", {}).get("axes", {})
-        reports = conn.execute("SELECT report FROM hid_reports WHERE session_id=? AND device_id=? ORDER BY rowid",
-                               (sid, device_id)).fetchall()
-        decoded = [decoder.decode(r) for (r,) in reports]
+        _, reports = rawstore.read(conn, sid, device_id, "hid")
+        decoded = [decoder.decode(r) for r in reports]
         print(f"  touchpad device {device_id}: {len(decoded)} contact reports, "
               f"{axes.get('x', {}).get('size_mm', '?')} x {axes.get('y', {}).get('size_mm', '?')} mm, "
               f"{axes.get('x', {}).get('counts_per_mm', '?')} counts/mm")
@@ -65,9 +64,13 @@ def describe_touchpad(conn, sid):
 
 
 def describe_session(conn, sid, start_ns, end_ns, system_json):
-    rows = np.array(conn.execute(
-        "SELECT t_ns, msg_ms, COALESCE(device_id, -1), dx, dy, button_flags FROM mouse_events"
-        " WHERE session_id=? ORDER BY rowid", (sid,)).fetchall(), dtype=np.int64).reshape(-1, 6)
+    parts = []
+    for device_id in rawstore.devices(conn, sid, "mouse"):
+        t, r = rawstore.read(conn, sid, device_id, "mouse")
+        dev = np.full(len(t), -1 if device_id is None else device_id, np.int64)
+        parts.append(np.column_stack([t, r[:, 0], dev, r[:, 2], r[:, 3], r[:, 4]]))
+    rows = np.concatenate(parts) if parts else np.zeros((0, 6), np.int64)
+    rows = rows[np.argsort(rows[:, 0], kind="stable")]
     duration = (end_ns - start_ns) / 1e9
     pointer = json.loads(system_json)["pointer"]
     print(f"\n=== Session {sid}: {duration / 60:.1f} min, {len(rows)} raw reports ===")

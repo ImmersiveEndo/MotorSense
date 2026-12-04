@@ -159,3 +159,52 @@ def set_autostart(argv):
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(autostart_file(argv))
     os.replace(tmp, path)
+
+
+# ---- which recorder, one copy at a time, notifications ---------------------
+
+def capture_class():
+    """The input recorder for this platform."""
+    if IS_WINDOWS:
+        from capture import Capture
+    elif IS_MAC:
+        from capture_mac import Capture
+    else:
+        from capture_linux import Capture
+    return Capture
+
+
+_lock_file = None
+
+
+def acquire_single_instance(data_dir, app_name):
+    """True if this is the only copy running (Windows: a named mutex; elsewhere: a locked file)."""
+    global _lock_file
+    if IS_WINDOWS:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        _lock_file = kernel32.CreateMutexW(None, False, f"Local\\{app_name}-single-instance")
+        return ctypes.get_last_error() != 183          # ERROR_ALREADY_EXISTS
+    import fcntl
+    os.makedirs(data_dir, exist_ok=True)
+    _lock_file = open(os.path.join(data_dir, "instance.lock"), "w")
+    try:
+        fcntl.flock(_lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def notify(title, body):
+    """A desktop notification on macOS / Linux. Raises if there's no way to show one."""
+    if IS_MAC:
+        def q(s):
+            return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        subprocess.run(["osascript", "-e", f"display notification {q(body)} with title {q(title)}"],
+                       check=True, timeout=10, capture_output=True)
+    elif IS_LINUX:
+        subprocess.run(["notify-send", "--app-name=MotorSense", title, body], check=True, timeout=10,
+                       capture_output=True)
+    else:
+        raise RuntimeError("use notifier.py on Windows")

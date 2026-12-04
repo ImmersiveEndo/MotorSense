@@ -128,16 +128,18 @@ def test_clip_from_raw_mouse_data(tmp_path):
     t = np.arange(0, 6, 0.001)
     x = np.round(np.cumsum(np.where(t > 2, 3 * np.sin(2 * np.pi * 5 * t), 0))).astype(int)
     dx = np.diff(x, prepend=0)
-    conn.executemany("INSERT INTO mouse_events VALUES (1,?,0,1,0,?,0,0,0,0,0,0)",
-                     [(int(ti * S), int(d)) for ti, d in zip(t, dx) if d])
+    import rawstore
+    keep = [(int(ti * S), int(d)) for ti, d in zip(t, dx) if d]
+    rawstore.append(conn, 1, 1, "mouse", [k[0] for k in keep], [(0, 0, d, 0, 0, 0, 0, 0, 0) for _, d in keep])
     conn.commit()
+    times, _ = rawstore.read(conn, 1, 1, "mouse")
     clip = flags.build_clip(conn, 1, 1, DAY0 + 3 * S, DAY0 + 4 * S)
     assert clip["units"] == "mm_nominal"
     assert clip["t"][0] == 0 and clip["t"][-1] <= 1.0 + 2 * flags.CLIP_PAD_S
     m0, m1 = clip["mark"]
     assert abs((m1 - m0) - 1.0) < 1e-6
     # The mark points at 3 s session time, which is 1.5 s into a clip starting at 1.5 s.
-    first_t = conn.execute("SELECT MIN(t_ns) FROM mouse_events WHERE t_ns >= ?", (int(1.5 * S),)).fetchone()[0]
+    first_t = int(times[times >= int(1.5 * S)][0])
     assert abs(m0 - (3.0 - first_t / S)) < 0.01
 
 
