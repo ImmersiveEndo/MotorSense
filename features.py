@@ -30,6 +30,7 @@ capture.py is still recording.
 import argparse
 import json
 import math
+import sys
 import time
 from dataclasses import dataclass
 
@@ -488,12 +489,14 @@ def _insert_stroke_features(conn, sid, device_id, source, units, start_wall_ns, 
 
 
 def _extract_touchpad(conn, sid, device_id, info, start_wall_ns, is_open, app_at, counts):
-    from touchpad import TouchpadDecoder
     source = f"hid:{device_id}"
     axes = info.get("touchpad", {}).get("axes", {})
     cpm = (axes.get("x", {}).get("counts_per_mm"), axes.get("y", {}).get("counts_per_mm"))
     if not all(cpm) or "preparsed_hex" not in info:
         return
+    if sys.platform != "win32":
+        return              # Windows touchpad reports are decoded by Windows itself (touchpad.py)
+    from touchpad import TouchpadDecoder
     times, reports = rawstore.read(conn, sid, device_id, "hid", after=_state(conn, sid, source))
     if not len(times):
         return
