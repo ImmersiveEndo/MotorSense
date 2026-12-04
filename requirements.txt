@@ -1,0 +1,14 @@
+numpy
+scipy
+pandas
+pystray
+pillow
+sqlcipher3-wheels
+winrt-runtime; sys_platform == "win32"
+winrt-Windows.UI.Notifications; sys_platform == "win32"
+winrt-Windows.Data.Xml.Dom; sys_platform == "win32"
+keyring; sys_platform != "win32"
+pygame
+pytest
+pyinstaller
+# requirements-app.txt pins the exact versions bundled into the exe

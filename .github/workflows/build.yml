@@ -1,0 +1,73 @@
+# Builds and tests MotorSense natively for x64 and ARM64 Windows on GitHub's runners
+# (and runs the platform-independent tests on macOS and Linux),
+# and uploads the installers and portable exes as downloadable artifacts.
+# Assumes this project folder is the root of its repository.
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # The analysis, database and settings code on macOS and Linux (input capture there is still to
+  # come; see README > "macOS and Linux"). Windows-only tests skip themselves.
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-app.txt pytest
+      - name: Tests
+        run: python -m pytest tests -q -rs
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: ${{ matrix.arch }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-app.txt pytest
+
+      - name: Tests
+        run: python -m pytest tests -q
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://jrsoftware.org/download.php/is.exe -OutFile is.exe
+          Start-Process .\is.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/CURRENTUSER","/NORESTART" -Wait
+
+      # Not --test: the self-test needs an interactive desktop and real input devices,
+      # which CI runners don't have. Run `python build.py --test` on a real PC instead.
+      - name: Build installer and portable exe
+        run: python build.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotorSense-${{ matrix.arch }}
+          path: dist/*.exe

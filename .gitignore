@@ -1,0 +1,14 @@
+__pycache__/
+.pytest_cache/
+# Recorded movement data is personal health data: never commit it.
+data/
+logs/
+*.db
+*.db-shm
+*.db-wal
+*.db.key
+*.log
+# Build output
+build/
+dist/
+*.spec

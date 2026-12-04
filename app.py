@@ -1,0 +1,619 @@
+"""MotorSense: the background tray app.
+
+Runs everything in one process:
+  * capture       records raw mouse/touchpad input (capture.py)
+  * analysis      every few minutes: extract features, flag tremor moments;
+                  every half hour: re-run the baseline / trend detection;
+                  daily: delete raw input older than the retention period
+  * tray icon     status, pause/resume, open dashboard, quit
+  * dashboard     tkinter window (dashboard.py), opened from the tray
+
+    python app.py               # run (also what the .exe does)
+    python app.py --selftest    # start everything, run one analysis, exit
+"""
+
+import argparse
+import ctypes
+import json
+import logging
+import logging.handlers
+import os
+import queue
+import sys
+import threading
+import time
+import traceback
+
+import config
+import system
+
+ANALYSIS_INTERVAL_S = 5 * 60
+BASELINE_INTERVAL_S = 30 * 60
+PRUNE_INTERVAL_S = 24 * 3600
+
+log = logging.getLogger("motorsense")
+
+
+def setup_logging():
+    handler = logging.handlers.RotatingFileHandler(config.LOG_PATH, maxBytes=1_000_000, backupCount=2,
+                                                   encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(threadName)s: %(message)s"))
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+    if sys.stderr is not None and not config.FROZEN:
+        root.addHandler(logging.StreamHandler())
+
+    def thread_hook(args):
+        log.error("Unhandled error in %s:\n%s", args.thread.name,
+                  "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)))
+    threading.excepthook = thread_hook
+
+
+def acquire_single_instance():
+    """Returns a mutex handle, or None if MotorSense is already running."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    handle = kernel32.CreateMutexW(None, False, f"Local\\{config.APP_NAME}-single-instance")
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        return None
+    return handle
+
+
+_OPEN_EVENT = f"Local\\{config.APP_NAME}-open"
+_OPEN_REQUEST = os.path.join(config.DATA_DIR, "open-request.txt")
+
+
+def signal_running_instance(tab=None):
+    """Ask the copy that's already running to show its window (at `tab`). True if it was told."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenEventW.restype = ctypes.c_void_p
+    handle = kernel32.OpenEventW(0x0002, False, _OPEN_EVENT)          # EVENT_MODIFY_STATE
+    if not handle:
+        return False
+    try:
+        with open(_OPEN_REQUEST, "w", encoding="utf-8") as f:
+            f.write(tab or "")
+    except OSError:
+        pass
+    kernel32.SetEvent(ctypes.c_void_p(handle))
+    kernel32.CloseHandle(ctypes.c_void_p(handle))
+    return True
+
+
+class App:
+    def __init__(self):
+        # Must come before any window (tkinter, tray) is created.
+        from capture import enable_dpi_awareness
+        enable_dpi_awareness()
+
+        self.settings = config.load_settings()
+        self.capture = None
+        self.paused = False
+        self.status = None              # baseline.status() dict
+        self.results = None             # baseline.evaluate() DataFrame, for the Trends tab
+        self.last_analysis = None
+        self.ui_queue = queue.Queue()   # actions for the tkinter (main) thread
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._report_next = False       # the next analysis was asked for with "Analyse now"
+        self.gaming_until = None        # monotonic time Gaming mode switches itself off, or None
+        self._analysis_lock = threading.Lock()
+        self._last_baseline = 0.0
+        self._last_prune = 0.0
+        self.icon = None
+        self.root = None
+        self.db_reset_notice = False
+        self.dashboard = None
+        self.start_tab = None           # from a motorsense: link the app was started with
+        self._held = []                 # notifications waiting for a full-screen app to close
+        self._held_apps = []
+        self._held_lock = threading.Lock()
+        self._load_cached_status()
+
+    # ---- capture ---------------------------------------------------------
+
+    def open_database_safely(self):
+        """Open (creating, or encrypting an old plain database) before anything else uses it.
+
+        If it can't be decrypted (the key file was lost, e.g. after copying the data folder
+        to another PC), set it aside rather than failing forever, and start a new one.
+        """
+        import db
+        from schema import open_db
+        try:
+            open_db(config.DB_PATH).close()
+        except (db.DatabaseError, db.KeyMissing, OSError):
+            log.exception("Database can't be opened; setting it aside")
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            for suffix in ("", "-wal", "-shm", ".key"):
+                if os.path.exists(config.DB_PATH + suffix):
+                    os.replace(config.DB_PATH + suffix, f"{config.DB_PATH}.unreadable-{stamp}{suffix}")
+            self.db_reset_notice = True
+            open_db(config.DB_PATH).close()
+
+    def start_capture(self):
+        from capture import Capture
+        try:
+            self.capture = Capture(config.DB_PATH,
+                                   keyboard=bool(self.settings.get("keystroke_timing"))).start()
+            log.info("Capture started (session %s)", self.capture.session_id)
+            if self.gaming_mode:                  # carries over into a new recording session
+                self.capture.mark("gaming_mode", "on")
+        except Exception:
+            log.exception("Could not start capture")
+            self.capture = None
+
+    def stop_capture(self):
+        if self.capture is not None:
+            self.capture.stop()
+            log.info("Capture stopped (%s pointer events, %s touchpad reports)",
+                     self.capture.events_written, self.capture.hid_reports_written)
+            self.capture = None
+
+    def set_keystroke_timing(self, enabled):
+        """Turn the opt-in keystroke timing on/off (restarts recording so it takes effect)."""
+        self.settings["keystroke_timing"] = bool(enabled)
+        config.save_settings(self.settings)
+        log.info("Keystroke timing %s", "enabled" if enabled else "disabled")
+        if not self.paused:
+            self.stop_capture()
+            self.start_capture()
+
+    GAMING_MODE_HOURS = 3      # switches itself off, so a forgotten toggle can't hide everyday use
+
+    @property
+    def gaming_mode(self):
+        return self.gaming_until is not None and time.monotonic() < self.gaming_until
+
+    def set_gaming_mode(self, on):
+        """Treat everything as game time (for games MotorSense doesn't recognise by itself)."""
+        self.gaming_until = time.monotonic() + self.GAMING_MODE_HOURS * 3600 if on else None
+        if self.capture is not None:
+            self.capture.mark("gaming_mode", "on" if on else "off")
+        log.info("Gaming mode %s", "on" if on else "off")
+        self.refresh_tray()
+        self.ui_queue.put(("refresh",))
+
+    def set_paused(self, paused):
+        self.paused = paused
+        if paused:
+            self.stop_capture()
+        else:
+            self.start_capture()
+        self.refresh_tray()
+
+    # ---- analysis --------------------------------------------------------
+
+    def _load_cached_status(self):
+        try:
+            import db
+            conn = db.connect(config.DB_PATH, readonly=True)
+            row = conn.execute("SELECT value FROM meta WHERE key='last_status'").fetchone()
+            conn.close()
+            if row:
+                self.status = json.loads(row[0])
+        except Exception:
+            pass
+
+    def run_analysis(self, force_baseline=False, manual=False):
+        import baseline
+        import features
+        import flags
+        import maintenance
+        from schema import open_db
+
+        with self._analysis_lock:
+            started = time.perf_counter()
+            counts = features.extract(config.DB_PATH)
+            conn = open_db(config.DB_PATH)
+            try:
+                flags.ensure_schema(conn)
+                new_moments = flags.scan_moments(conn)
+                now = time.time()
+                if force_baseline or now - self._last_baseline >= BASELINE_INTERVAL_S or self.results is None:
+                    results = baseline.evaluate_db(conn)      # leaves out diary-excluded days
+                    flags.record_trends(conn, results)
+                    self.results = results
+                    self.status = baseline.status(results)
+                    conn.execute("INSERT OR REPLACE INTO meta VALUES ('last_status', ?)",
+                                 (json.dumps(self.status, default=str),))
+                    conn.commit()
+                    self._last_baseline = now
+                if now - self._last_prune >= PRUNE_INTERVAL_S:
+                    pruned = maintenance.prune_raw(conn, int(self.settings["raw_retention_days"]))
+                    if pruned:
+                        log.info("Deleted raw input of %d old sessions", pruned)
+                    self._last_prune = now
+                notes = flags.take_notifications(conn, self.settings.get("notify_uncertain", True))
+                try:
+                    import context
+                    questions = context.update_questions(conn, context.Classifier(conn))
+                except Exception:
+                    log.exception("Could not update the app questions")
+                    questions = []
+            finally:
+                conn.close()
+            self.last_analysis = time.time()
+            log.info("Analysis: %s, %d new flags, %.1f s", counts, len(new_moments), time.perf_counter() - started)
+        self.notify(notes)
+        self._ask_about_apps(questions)
+        if manual:
+            self._report_manual_analysis(counts, notes)
+        self.refresh_tray()
+        self.ui_queue.put(("refresh",))
+
+    def _analysis_loop(self):
+        next_run = time.monotonic() + 20      # first pass shortly after start-up
+        while not self._stop.is_set():
+            self._wake.wait(max(0.0, next_run - time.monotonic()))
+            if self._stop.is_set():
+                break
+            force = self._wake.is_set()
+            manual, self._report_next = self._report_next, False
+            if self.gaming_until is not None and not self.gaming_mode:
+                self.set_gaming_mode(False)           # timed out
+            self._wake.clear()
+            if not self.paused and (self.capture is None or not self.capture.is_alive()):
+                log.warning("Capture not running; restarting it")
+                self.stop_capture()
+                self.start_capture()
+            try:
+                self.run_analysis(force_baseline=force, manual=manual)
+            except Exception:
+                log.exception("Analysis failed")
+            next_run = time.monotonic() + ANALYSIS_INTERVAL_S
+
+    def analyse_now(self, report=True):
+        """Run the analysis now. report=True (the "Analyse now" buttons) always says what it found."""
+        if report:
+            self._report_next = True
+        self._wake.set()
+
+    def _listen_for_open_requests(self):
+        """Another launch of MotorSense (Start menu, a notification click) asks us to show the window."""
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateEventW.restype = ctypes.c_void_p
+        handle = kernel32.CreateEventW(None, False, False, _OPEN_EVENT)   # auto-reset
+        if not handle:
+            log.warning("Could not create the open-window event")
+            return
+        while not self._stop.is_set():
+            if kernel32.WaitForSingleObject(ctypes.c_void_p(handle), 1000) == 0:   # WAIT_OBJECT_0
+                tab = None
+                try:
+                    with open(_OPEN_REQUEST, encoding="utf-8") as f:
+                        tab = f.read().strip() or None
+                    os.remove(_OPEN_REQUEST)
+                except OSError:
+                    pass
+                self.ui_queue.put(("open", tab))
+
+    # ---- notifications / tray -------------------------------------------
+
+    def _toast(self, title, body, tab=None):
+        """A real Windows notification (kept in the notification centre); balloon if that fails."""
+        try:
+            import notifier
+            notifier.show(title, body, tab)
+            return
+        except Exception:
+            log.exception("Windows notification failed; using a tray balloon instead")
+        if self.icon is not None:
+            self.icon.notify(body, title)
+
+    HOLD_CHECK_S = 15
+
+    def notify(self, notes):
+        if not notes or not self.settings.get("notifications", True) or self.icon is None:
+            return
+        # Windows hides banners while something is full screen (a video, a game), so the flag would
+        # sit unseen in the notification centre. Keep it until the screen is free instead.
+        why = system.notifications_held_back()
+        if why:
+            with self._held_lock:
+                self._held.extend(notes)
+            log.info("Holding %d notification(s) back: %s", len(notes), why)
+            return
+        self._show_notes(notes)
+
+    def _release_held_loop(self):
+        """Show held-back notifications once nothing is full screen any more."""
+        while not self._stop.wait(self.HOLD_CHECK_S):
+            if (self._held or self._held_apps) and not system.notifications_held_back():
+                with self._held_lock:
+                    notes, self._held = self._held, []
+                    apps, self._held_apps = self._held_apps, []
+                if notes:
+                    log.info("Showing %d held-back notification(s)", len(notes))
+                    self._show_notes(notes)
+                if apps:
+                    self._ask_about_apps(list(dict.fromkeys(apps)))
+
+    def _show_notes(self, notes):
+        moments = [n for n in notes if n[1] in ("hold_tremor", "movement_tremor")]
+        trends = [n for n in notes if n[1] == "trend"]
+        try:
+            if trends:
+                labels = sorted({json.loads(n[3]).get("label", "a movement feature").lower() for n in trends})
+                self._toast("Sustained change noticed",
+                            "A sustained change was noticed in " + ", ".join(labels) +
+                            ". Click to see the details. This is not a diagnosis.", "flags")
+            elif moments and all("simulated" in (n[3] or "") for n in moments):
+                self._toast("Test flag: possible tremor moment",
+                            "Your simulated tremor was caught, and this is the notification you'd get. "
+                            "Click to replay it.", "flags")
+            elif moments:
+                # One notification per analysis pass, however many moments, so a burst doesn't spam.
+                likely = sum(1 for n in moments if n[2] == "likely")
+                n = len(moments)
+                title = f"{n} possible tremor moments flagged" if n > 1 else "Possible tremor moment flagged"
+                detail = (f"{likely} of them rated likely. " if likely and n > 1 else
+                          "Rated likely. " if likely else "")
+                self._toast(title, f"{detail}Click to replay and review "
+                                   f"{'them' if n > 1 else 'it'}.", "flags")
+        except Exception:
+            log.exception("Notification failed")
+
+    def _ask_about_apps(self, apps):
+        """'What kind of app is this?' as a notification (never a window that could pop up over a game)."""
+        if not apps or not self.settings.get("notifications", True):
+            return
+        if system.notifications_held_back():
+            with self._held_lock:
+                self._held_apps.extend(apps)
+            return
+        if len(apps) == 1:
+            title, body = (f"What kind of app is {apps[0]}?", "From how it's used, MotorSense thinks it might be "
+                           "a game. Click to answer, so its mouse movements are analysed the right way.")
+        else:
+            title, body = (f"What kind of apps are {', '.join(apps[:3])}{'...' if len(apps) > 3 else ''}?",
+                           "From how they're used, MotorSense thinks they might be games. Click to answer.")
+        try:
+            self._toast(title, body, "overview")
+        except Exception:
+            log.exception("Notification failed")
+
+    def _report_manual_analysis(self, counts, notes):
+        """Answer for "Analyse now", shown even if notifications are off (you asked)."""
+        if self.icon is None:
+            return
+        flagged = [n for n in notes if n[1] in ("hold_tremor", "movement_tremor", "trend")]
+        if flagged and self.settings.get("notifications", True):
+            return                                   # notify() already said what was found
+        moves, holds = counts.get("movements", 0), counts.get("holds", 0)
+        if flagged:
+            text = f"{len(flagged)} new flag{'s' if len(flagged) > 1 else ''}. Open MotorSense to review."
+        else:
+            text = (f"Checked {moves} new movement{'s' if moves != 1 else ''} and {holds} "
+                    f"rest{'s' if holds != 1 else ''} since the last check. Nothing new looked like a tremor.")
+        try:
+            self._toast("Analysis finished", text, "flags" if flagged else "overview")
+        except Exception:
+            log.exception("Notification failed")
+
+    def tray_state(self):
+        if self.paused:
+            return "paused"
+        return (self.status or {}).get("state", "learning")
+
+    def refresh_tray(self):
+        if self.icon is None:
+            return
+        from icon import make_icon
+        state = self.tray_state()
+        self.icon.icon = make_icon(64, state)
+        self.icon.title = f"{config.APP_NAME}: " + {
+            "paused": "recording paused", "learning": "learning your patterns",
+            "ok": "no sustained changes", "notice": "a change was noticed",
+            "warning": "several changes were noticed"}.get(state, state)
+        self.icon.update_menu()
+
+    def _build_tray(self):
+        import pystray
+        from icon import make_icon
+        post = self.ui_queue.put
+        menu = pystray.Menu(
+            pystray.MenuItem("Open MotorSense", lambda: post(("open",)), default=True),
+            pystray.MenuItem(lambda _: "Resume recording" if self.paused else "Pause recording",
+                             lambda: post(("toggle_pause",))),
+            pystray.MenuItem("Gaming mode (leave the next 3 hours out)",
+                             lambda: self.set_gaming_mode(not self.gaming_mode),
+                             checked=lambda _: self.gaming_mode),
+            pystray.MenuItem("Add diary note...", lambda: post(("open", "diary"))),
+            pystray.MenuItem("Analyse now", lambda: self.analyse_now()),
+            pystray.MenuItem("Test tremor detection...", lambda: post(("simulate",))),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Quit", lambda: post(("quit",))),
+        )
+        self.icon = pystray.Icon(config.APP_NAME, make_icon(64, self.tray_state()), config.APP_NAME, menu)
+        threading.Thread(target=self.icon.run, name="tray", daemon=True).start()
+
+    # ---- UI thread -------------------------------------------------------
+
+    def open_dashboard(self, tab=None):
+        from dashboard import Dashboard
+        if self.dashboard is None or not self.dashboard.winfo_exists():
+            self.dashboard = Dashboard(self.root, self)
+        self.dashboard.show(tab)
+
+    def _first_run(self):
+        from tkinter import messagebox
+        self.open_dashboard("overview")
+        startup = ("It starts automatically when you sign in to Windows, so it keeps learning without you "
+                   "having to remember to open it. You can turn that off in Settings.\n\n"
+                   if config.is_startup_enabled() else "")
+        messagebox.showinfo(
+            config.APP_NAME,
+            "Welcome to MotorSense.\n\nIt runs quietly in the system tray and learns how you normally use "
+            "your mouse and touchpad, so it can point out sustained changes over time. Everything stays on "
+            "this computer.\n\n" + startup +
+            "Closing this window keeps it running in the tray. You can change its appearance (theme, "
+            "text size, font) in Settings.",
+            parent=self.dashboard)
+        self.settings["first_run_done"] = True
+        config.save_settings(self.settings)
+        self._ask_keystroke_timing()
+
+    def _ask_keystroke_timing(self):
+        """One-time opt-in, asked on first run (or the first run after updating)."""
+        from tkinter import messagebox
+        if self.settings.get("keystroke_timing") is not None:
+            return
+        self.open_dashboard()
+        answer = messagebox.askyesno(
+            config.APP_NAME,
+            "Optional: typing rhythm\n\n"
+            "MotorSense can also measure how long you hold keys down and the gaps between them. Changes in "
+            "typing rhythm are one of the better-studied early signs of slowed movement.\n\n"
+            "What is recorded: only timings (for example \"held for 95 ms\").\n"
+            "What is never recorded: which keys you press, so nothing you type, including passwords, can "
+            "be recovered.\n\n"
+            "Like everything else it stays on this computer, encrypted. You can turn it off any time in "
+            "Settings.\n\nTurn on typing rhythm?",
+            parent=self.dashboard)
+        self.set_keystroke_timing(answer)
+
+    def _poll_ui(self):
+        try:
+            while True:
+                action = self.ui_queue.get_nowait()
+                kind = action[0]
+                if kind == "open":
+                    self.open_dashboard(action[1] if len(action) > 1 else None)
+                elif kind == "toggle_pause":
+                    self.set_paused(not self.paused)
+                    if self.dashboard is not None and self.dashboard.winfo_exists():
+                        self.dashboard.refresh()
+                elif kind == "rebuild_dashboard":
+                    # Appearance changed: rebuild the window with the new theme/size/font.
+                    if self.dashboard is not None and self.dashboard.winfo_exists():
+                        self.dashboard.destroy()
+                    self.dashboard = None
+                    self.open_dashboard(action[1] if len(action) > 1 else None)
+                elif kind == "call":                  # work finished on another thread
+                    action[1]()
+                elif kind == "simulate":
+                    self.open_dashboard("settings")
+                    self.dashboard.test_detection()
+                elif kind == "refresh":
+                    if self.dashboard is not None and self.dashboard.winfo_exists():
+                        self.dashboard.refresh()
+                elif kind == "quit":
+                    self.quit()
+                    return
+        except queue.Empty:
+            pass
+        self.root.after(200, self._poll_ui)
+
+    def quit(self):
+        log.info("Quitting")
+        if self.dashboard is not None and self.dashboard.winfo_exists():
+            self.dashboard.remember_geometry()
+        self._stop.set()
+        self._wake.set()
+        self.stop_capture()
+        if self.icon is not None:
+            self.icon.stop()
+        self.root.destroy()
+
+    def delete_all_data(self):
+        """Stop recording, delete the database, start fresh."""
+        was_paused = self.paused
+        self.stop_capture()
+        with self._analysis_lock:
+            import db
+            db.delete_database(config.DB_PATH)      # data, journal and encryption key
+            self.status, self.results = None, None
+        log.info("All recorded data deleted by the user")
+        if not was_paused:
+            self.start_capture()
+        self.refresh_tray()
+
+    def run(self, selftest=False):
+        import tkinter as tk
+        from PIL import ImageTk
+        from icon import make_icon
+
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self._app_icon = ImageTk.PhotoImage(make_icon(64))
+        self.root.iconphoto(True, self._app_icon)
+        # Errors inside the window would otherwise vanish (there's no console): log them.
+        self.root.report_callback_exception = lambda *exc: log.error("Error in the window", exc_info=exc)
+
+        self.open_database_safely()
+        self.start_capture()
+        self._build_tray()
+        threading.Thread(target=self._analysis_loop, name="analysis", daemon=True).start()
+        if not selftest:
+            threading.Thread(target=self._listen_for_open_requests, name="open-requests", daemon=True).start()
+            threading.Thread(target=self._release_held_loop, name="held-notifications", daemon=True).start()
+            try:
+                import notifier
+                notifier.register()
+            except Exception:
+                log.exception("Could not register for Windows notifications")
+            if self.start_tab:
+                self.ui_queue.put(("open", self.start_tab))
+
+        if selftest:
+            def check():
+                self.run_analysis(force_baseline=True)
+                self.open_dashboard()
+                for tab in ("flags", "trends", "settings", "overview"):
+                    self.dashboard.show(tab)
+                    self.root.update()
+                self.selftest_ok = self.capture is not None and self.capture.is_alive()
+                result = "OK" if self.selftest_ok else "FAILED: capture not running"
+                log.info("SELFTEST %s", result)
+                print("SELFTEST", result, flush=True)
+                self.quit()
+            self.root.after(1500, check)
+        elif not self.settings.get("first_run_done"):
+            self.root.after(300, self._first_run)
+        elif self.settings.get("keystroke_timing") is None:
+            self.root.after(300, self._ask_keystroke_timing)     # existing users, after an update
+
+        self.root.after(200, self._poll_ui)
+        self.root.mainloop()
+        return 0 if not selftest or getattr(self, "selftest_ok", False) else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=config.APP_NAME)
+    parser.add_argument("--selftest", action="store_true", help="start, run one analysis, open the UI, exit")
+    parser.add_argument("link", nargs="?", help="motorsense:<tab> link, e.g. from clicking a notification")
+    args = parser.parse_args()
+    import notifier
+    link_tab = notifier.tab_from_link(args.link)
+
+    setup_logging()
+    mutex = acquire_single_instance()
+    if mutex is None:
+        if args.selftest:
+            print("SELFTEST FAILED: already running", flush=True)
+            return
+        # Already running: show its window instead (Start menu shortcut, notification click).
+        if not signal_running_instance(link_tab or "overview"):
+            system.message_box(f"{config.APP_NAME} is already running. Look for its icon in "
+                                                   "the system tray (you may need to click the ^ arrow).",
+                                             config.APP_NAME, 0x40)
+        return
+    log.info("%s %s starting (data: %s)", config.APP_NAME, config.APP_VERSION, config.DATA_DIR)
+    try:
+        if not args.selftest and config.sync_startup(config.load_settings()):
+            log.info("Start-up entry %s", config.startup_command() if config.is_startup_enabled() else "removed")
+    except OSError:
+        log.exception("Could not check the start-up entry")
+    try:
+        app = App()
+        app.start_tab = link_tab
+        return app.run(selftest=args.selftest)
+    except Exception:
+        log.exception("Fatal error")
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit(main())
