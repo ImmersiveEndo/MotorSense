@@ -5,6 +5,11 @@ touchpad and (optionally) keyboard, and points out sustained changes in
 movement over time, such as resting tremor, slowing, or less smooth movement.
 It is not a medical device and cannot diagnose anything.
 
+> **Platforms:** MotorSense currently runs on **Windows 10 and 11** (x64 and
+> ARM64). macOS and Linux support is coming soon: most of the app already
+> works there and is tested on both, and only input recording is left to
+> write (see [macOS and Linux](#macos-and-linux)).
+
 ## Using it
 
 Install with `dist\MotorSense-Setup-<version>-<arch>.exe`. It needs no
