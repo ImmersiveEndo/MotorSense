@@ -129,8 +129,11 @@ def ensure_schema(conn):
 def windows_game_list():
     """Executable names Windows' Game Bar has recognised as games on this PC."""
     import os
-    import winreg
+    import sys
     names = set()
+    if sys.platform != "win32":
+        return names                     # no Game Bar list; store folders and the model still apply
+    import winreg
     try:
         root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore\Children")
     except OSError:
