@@ -40,6 +40,63 @@ GAME_STORE_FOLDERS = (
 )
 
 _STOP = object()
+HEARTBEAT_SEC = 15.0          # with nothing to write, the session's end time is refreshed this often
+MAX_PENDING_EVENTS = 1_000_000  # if the database can't be written for this long, older input is dropped
+
+
+class Batch:
+    """What a writer thread has collected since its last commit, written in one transaction.
+
+    Nothing touches the disk while there's nothing to write, apart from a heartbeat every
+    HEARTBEAT_SEC (the session's end time). If a commit fails (disk full, the database briefly
+    locked), it's rolled back and everything is kept for the next try: nothing is lost, and
+    nothing is written twice. Shared by the Windows recorder (capture.py) and CaptureBase.
+    """
+
+    def __init__(self, session_id):
+        self.sid = session_id
+        self.raw = rawstore.Writer(session_id)
+        self.keys, self.contexts = [], []
+        self.last_commit = time.monotonic()
+        self.dropped = 0
+
+    def due(self, now):
+        return bool(len(self.raw) or self.keys or self.contexts) or now - self.last_commit >= HEARTBEAT_SEC
+
+    def commit(self, conn):
+        """Write and commit; returns {kind: events written} (raw kinds, plus 'key')."""
+        written = dict(self.raw.counts(), key=len(self.keys))
+        try:
+            self.raw.write(conn)
+            if self.keys:
+                conn.executemany("INSERT INTO key_events VALUES (?,?,?,?,?,?)", self.keys)
+            if self.contexts:
+                conn.executemany("INSERT INTO context_events VALUES (?,?,?,?)", self.contexts)
+            conn.execute("UPDATE sessions SET end_wall_ns=? WHERE id=?", (time.time_ns(), self.sid))
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            if len(self.raw) > MAX_PENDING_EVENTS:     # don't run out of memory if it never recovers
+                self.dropped += len(self.raw)
+                self.raw.clear()
+            raise
+        self.raw.clear()
+        self.keys.clear()
+        self.contexts.clear()
+        self.last_commit = time.monotonic()
+        return written
+
+
+def save_device(conn, name, info):
+    """Insert or update a device and commit straight away; returns its id."""
+    conn.execute("INSERT INTO devices (name, info_json, first_seen_wall_ns) VALUES (?, ?, ?)"
+                 " ON CONFLICT(name) DO UPDATE SET info_json=excluded.info_json",
+                 (name, json.dumps(info), time.time_ns()))
+    conn.commit()
+    return conn.execute("SELECT id FROM devices WHERE name=?", (name,)).fetchone()[0]
 
 
 def game_store(path):
@@ -192,7 +249,8 @@ class CaptureBase:
             pass
 
     def is_alive(self):
-        return len(self._threads) == 3 and self._threads[1].is_alive()
+        # The writer too: if it stopped, input would pile up in memory and never be saved.
+        return len(self._threads) == 3 and self._threads[0].is_alive() and self._threads[1].is_alive()
 
     def mark(self, kind, value):
         self.context(kind, value)
@@ -222,9 +280,7 @@ class CaptureBase:
 
     def _writer_loop(self):
         conn, sid = self._conn, self.session_id
-        device_ids, raw = {}, rawstore.Writer(sid)
-        contexts, key_rows = [], []
-        n_mouse = n_touch = 0
+        device_ids, batch = {}, Batch(sid)
         last_flush = time.monotonic()
         stopping = False
         while True:
@@ -238,45 +294,32 @@ class CaptureBase:
                 kind = item[0]
                 try:
                     if kind == "m":
-                        raw.add("mouse", device_ids.get(item[2]), item[1], item[3])
-                        n_mouse += 1
+                        batch.raw.add("mouse", device_ids.get(item[2]), item[1], item[3])
                     elif kind == "t":
-                        raw.add("touch", device_ids.get(item[2]), item[1], item[3])
-                        n_touch += 1
+                        batch.raw.add("touch", device_ids.get(item[2]), item[1], item[3])
                     elif kind == "k":
                         _, t_ns, handle, hold, flight, is_mod = item
-                        key_rows.append((sid, t_ns, device_ids.get(handle), hold, flight, is_mod))
+                        batch.keys.append((sid, t_ns, device_ids.get(handle), hold, flight, is_mod))
                     elif kind == "c":
-                        contexts.append((sid, item[1], item[2], item[3]))
+                        batch.contexts.append((sid, item[1], item[2], item[3]))
                     elif kind == "d":
                         _, handle, name, info = item
-                        conn.execute("INSERT INTO devices (name, info_json, first_seen_wall_ns) VALUES (?, ?, ?)"
-                                     " ON CONFLICT(name) DO UPDATE SET info_json=excluded.info_json",
-                                     (name, json.dumps(info), time.time_ns()))
-                        device_ids[handle] = conn.execute("SELECT id FROM devices WHERE name=?", (name,)).fetchone()[0]
+                        device_ids[handle] = save_device(conn, name, info)
                 except Exception as exc:
                     self.callback_errors += 1
                     self.last_error = repr(exc)
-            if stopping or time.monotonic() - last_flush >= FLUSH_INTERVAL_SEC:
-                last_flush = time.monotonic()
-                try:
-                    if len(raw):
-                        raw.flush(conn)
-                        self.events_written += n_mouse
-                        self.hid_reports_written += n_touch
-                        n_mouse = n_touch = 0
-                    if key_rows:
-                        conn.executemany("INSERT INTO key_events VALUES (?,?,?,?,?,?)", key_rows)
-                        self.key_events_written += len(key_rows)
-                        key_rows.clear()
-                    if contexts:
-                        conn.executemany("INSERT INTO context_events VALUES (?,?,?,?)", contexts)
-                        contexts.clear()
-                    conn.execute("UPDATE sessions SET end_wall_ns=? WHERE id=?", (time.time_ns(), sid))
-                    conn.commit()
-                except Exception as exc:
-                    self.callback_errors += 1
-                    self.last_error = repr(exc)
+            now = time.monotonic()
+            if stopping or now - last_flush >= FLUSH_INTERVAL_SEC:
+                last_flush = now
+                if stopping or batch.due(now):
+                    try:
+                        written = batch.commit(conn)
+                        self.events_written += written.get("mouse", 0)
+                        self.hid_reports_written += written.get("touch", 0)
+                        self.key_events_written += written["key"]
+                    except Exception as exc:
+                        self.callback_errors += 1
+                        self.last_error = repr(exc)
             if stopping:
                 return
 

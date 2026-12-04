@@ -105,6 +105,9 @@ class App:
         self._analysis_lock = threading.Lock()
         self._last_baseline = 0.0
         self._last_prune = 0.0
+        self._baseline_stale = True
+        self._baseline_day = None
+        self._keys_mark = None
         self.icon = None
         self.no_tray = False
         self.root = None
@@ -216,7 +219,15 @@ class App:
                 flags.ensure_schema(conn)
                 new_moments = flags.scan_moments(conn)
                 now = time.time()
-                if force_baseline or now - self._last_baseline >= BASELINE_INTERVAL_S or self.results is None:
+                # The trend analysis reads every measurement, so it's only re-run when something
+                # it depends on changed: new measurements, typing, a new day, or a change you made.
+                keys_mark = conn.execute("SELECT MAX(rowid) FROM key_events").fetchone()[0]
+                if any(counts.values()) or keys_mark != self._keys_mark:
+                    self._baseline_stale = True
+                self._keys_mark = keys_mark
+                stale = self._baseline_stale or time.strftime("%Y-%m-%d") != self._baseline_day
+                if force_baseline or self.results is None or (
+                        stale and now - self._last_baseline >= BASELINE_INTERVAL_S):
                     results = baseline.evaluate_db(conn)      # leaves out diary-excluded days
                     flags.record_trends(conn, results)
                     self.results = results
@@ -225,14 +236,25 @@ class App:
                                  (json.dumps(self.status, default=str),))
                     conn.commit()
                     self._last_baseline = now
+                    self._baseline_stale = False
+                    self._baseline_day = time.strftime("%Y-%m-%d")
                 try:
                     maintenance.compact(conn)
                 except Exception:
                     log.exception("Could not compact raw input")
                 if now - self._last_prune >= PRUNE_INTERVAL_S:
-                    pruned = maintenance.prune_raw(conn, int(self.settings["raw_retention_days"]))
+                    retention = int(self.settings["raw_retention_days"])
+                    pruned = maintenance.prune_raw(conn, retention)
                     if pruned:
                         log.info("Deleted raw input of %d old sessions", pruned)
+                    try:
+                        # Kept at least a week longer than raw input, so re-extraction never overlaps.
+                        archived = maintenance.archive_features(
+                            conn, max(maintenance.FEATURE_KEEP_DAYS, retention + 7))
+                        if archived:
+                            log.info("Folded %d old measurements into daily summaries", archived)
+                    except Exception:
+                        log.exception("Could not archive old measurements")
                     self._last_prune = now
                 notes = flags.take_notifications(conn, self.settings.get("notify_uncertain", True))
                 try:

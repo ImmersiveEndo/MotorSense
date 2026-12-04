@@ -184,11 +184,14 @@ presses (the "sequence effect" that clinicians look for in tapping).
 Raw input is stored compressed, about 4 bytes per event (a touchpad reports
 ~125 times a second while a finger is on it): roughly 5 MB per day of normal
 use. It's kept for 30 days by default (Settings > raw-data retention, 7 days
-minimum), so the data folder levels off at around 150 MB; the space is given
-back to the disk as old data is deleted. What's kept long-term (movement
-measurements, flags and their replay clips, daily trends) is a few MB per
-year. Older versions stored about ten times as much; updating converts the
-existing data automatically.
+minimum). The measurements taken from it (one row per movement, rest, click
+and keystroke, about 1 MB per day) are kept for 60 days; after that each day
+is folded into the daily summary values the trend analysis uses, which take a
+few kB. Flags, their replay clips, your reviews and the diary are always
+kept. So the data folder levels off at roughly 150-200 MB instead of growing,
+and the space is given back to the disk as old data is deleted. Older
+versions stored about ten times as much; updating converts the existing data
+automatically.
 
 ## How it works
 

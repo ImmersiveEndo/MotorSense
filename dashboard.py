@@ -1193,6 +1193,7 @@ class Dashboard(tk.Toplevel):
             flags.set_review(conn, self.flag["id"], value, self.note.get().strip() or None)
         finally:
             conn.close()
+        self.app._baseline_stale = True       # "test" answers leave their minutes out of the trends
         self.flag["review"] = value
         current = self.flag["id"]
         self._refresh_flag_list()
@@ -1547,7 +1548,7 @@ class Dashboard(tk.Toplevel):
         self.retention = ttk.Spinbox(row, from_=7, to=365, width=5, command=self._set_retention, font=self.f(10))
         self.retention.pack(side="left", padx=self.sp(6))
         self.retention.bind("<FocusOut>", lambda e: self._set_retention())
-        ttk.Label(row, text="days (measurements and flag replays are kept)").pack(side="left")
+        ttk.Label(row, text="days (daily summaries, flags and their replays are kept)").pack(side="left")
 
         buttons = ttk.Frame(f, style="Card.TFrame")
         buttons.pack(anchor="w", pady=self.sp(12))

@@ -146,6 +146,18 @@ def _local_tz():
     return datetime.now().astimezone().tzinfo
 
 
+def local_day_and_block(t_ns):
+    """(local dates, 6-hour block numbers) for wall-clock ns, each with the UTC offset in force at
+    that moment (so days before a daylight-saving change aren't shifted by an hour)."""
+    import pandas as pd
+    t = np.asarray(t_ns, dtype=np.int64)
+    hours = t // (3600 * 10**9)
+    uniq, inv = np.unique(hours, return_inverse=True)
+    offsets = np.array([time.localtime(int(h) * 3600).tm_gmtoff for h in uniq], dtype=np.int64)
+    local = pd.to_datetime(t + offsets[inv.reshape(-1)] * 10**9, unit="ns")
+    return local.date, local.hour // 6
+
+
 def _drop_tests(conn, df):
     """Leave out movements/holds around moments you marked as deliberate tests."""
     import flags
@@ -159,10 +171,15 @@ def _drop_tests(conn, df):
     return df[keep].reset_index(drop=True)
 
 
-def load_cells(conn):
-    """One row per (metric, device, day, time block) with the block's value and count."""
+def load_cells(conn, before_ns=None, archived=True):
+    """One row per (metric, device, day, time block) with the block's value and count.
+
+    before_ns: only rows before this time (used when archiving). archived: include the days
+    whose rows were already folded into archived_cells (maintenance.archive_features).
+    """
     import pandas as pd
 
+    import db
     queries = {
         "movements": "SELECT device_id, start_wall_ns AS t, truncated, path_mm, mean_speed, path_speed, peak_speed,"
                      " duration_s, n_submovements, norm_jerk, tremor_rms_mm FROM movements",
@@ -179,21 +196,28 @@ def load_cells(conn):
     frames = {}
     for table, sql in queries.items():
         try:
-            import db
             df = db.query_frame(conn, sql)
         except Exception:      # feature tables not created yet
             df = pd.DataFrame()
+        if len(df) and before_ns is not None:
+            df = df[df["t"] < before_ns].reset_index(drop=True)
         if len(df) and table in ("movements", "holds"):
             df = _drop_tests(conn, df)
         if len(df):
             # Everyday metrics use everyday time only; game metrics use game time only.
             df["context"] = timeline.kind_at(df["t"].to_numpy()) if timeline is not None else "normal"
-            ts = pd.to_datetime(df["t"], unit="ns", utc=True).dt.tz_convert(_local_tz())
-            df["day"] = ts.dt.date
-            df["block"] = ts.dt.hour // 6
+            df["day"], df["block"] = local_day_and_block(df["t"].to_numpy())
         frames[table] = df
 
     parts = []
+    if archived:
+        try:
+            old = db.query_frame(conn, "SELECT metric, device_id, day, block, value, n FROM archived_cells")
+        except Exception:      # nothing archived yet
+            old = pd.DataFrame()
+        if len(old):
+            old["day"] = [date.fromisoformat(d) for d in old["day"]]
+            parts.append(old)
     for m in METRICS:
         df = frames[m.table]
         if not len(df):
@@ -212,7 +236,10 @@ def load_cells(conn):
         parts.append(out)
     if not parts:
         return pd.DataFrame(columns=["metric", "device_id", "day", "block", "value", "n"])
-    return pd.concat(parts, ignore_index=True)[["metric", "device_id", "day", "block", "value", "n"]]
+    cells = pd.concat(parts, ignore_index=True)[["metric", "device_id", "day", "block", "value", "n"]]
+    # A day can only be in both if raw input kept longer than features was re-extracted: the
+    # freshly computed cells (added last) win.
+    return cells.drop_duplicates(["metric", "device_id", "day", "block"], keep="last").reset_index(drop=True)
 
 
 # --------------------------------------------------------------------------

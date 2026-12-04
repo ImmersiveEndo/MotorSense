@@ -426,29 +426,61 @@ def extract_clicks(t_ns, flags):
 # --------------------------------------------------------------------------
 
 class _AppLookup:
+    """Foreground app at a time in one session (loaded on first use: most runs need none)."""
+
     def __init__(self, conn, sid):
-        rows = conn.execute("SELECT t_ns, value FROM context_events WHERE session_id=? AND kind='foreground_app'"
-                            " ORDER BY t_ns", (sid,)).fetchall()
-        self.t = np.array([r[0] for r in rows], dtype=np.int64)
-        self.apps = [r[1] for r in rows]
+        self.conn, self.sid, self.t = conn, sid, None
 
     def __call__(self, t_ns):
+        if self.t is None:
+            rows = self.conn.execute("SELECT t_ns, value FROM context_events WHERE session_id=?"
+                                     " AND kind='foreground_app' ORDER BY t_ns", (self.sid,)).fetchall()
+            self.t = np.array([r[0] for r in rows], dtype=np.int64)
+            self.apps = [r[1] for r in rows]
         i = int(np.searchsorted(self.t, t_ns, side="right")) - 1
         return self.apps[i] if i >= 0 else None
 
 
+def _add_missing_columns(conn):
+    """A newer extractor may add columns (always nullable): add them to the existing tables."""
+    import re
+    for table, body in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+) \((.*?)\n\);", FEATURE_SCHEMA, re.S):
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for line in body.splitlines():
+            m = re.match(r"\s*(\w+)\s+(INTEGER|REAL|TEXT)\b", line)
+            if m and m.group(1) not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {m.group(1)} {m.group(2)}")
+
+
+def _forget_reextractable(conn):
+    """Delete the features of sessions whose raw input still exists, so they're extracted again.
+
+    Older sessions' raw input has been deleted (maintenance.py): their features are all that is
+    left of them, and they hold your baseline, so they're kept as they are.
+    """
+    sids = [r[0] for r in conn.execute("SELECT DISTINCT session_id FROM raw_chunks")]
+    for sid in sids:
+        for table in ("movements", "holds", "clicks", "extract_state"):
+            conn.execute(f"DELETE FROM {table} WHERE session_id=?", (sid,))
+    # The flag scanner continues after the last row it saw; re-extracted rows get new, higher ids.
+    for key, table in (("flags_last_hold_id", "holds"), ("flags_last_movement_id", "movements")):
+        row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        if row is not None:
+            kept = conn.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}").fetchone()[0]
+            conn.execute("UPDATE meta SET value=? WHERE key=?", (str(min(int(row[0]), kept)), key))
+    return len(sids)
+
+
 def _ensure_schema(conn, rebuild):
+    conn.executescript(FEATURE_SCHEMA)
+    _add_missing_columns(conn)
     row = conn.execute("SELECT value FROM meta WHERE key='extractor_version'").fetchone()
     if row is not None and int(row[0]) != EXTRACTOR_VERSION and not rebuild:
-        print(f"Feature extractor changed (v{row[0]} -> v{EXTRACTOR_VERSION}); re-extracting everything.")
+        print(f"Feature extractor changed (v{row[0]} -> v{EXTRACTOR_VERSION}); re-extracting what raw input "
+              "is still kept.")
         rebuild = True
     if rebuild:
-        for table in FEATURE_TABLES:
-            conn.execute(f"DROP TABLE IF EXISTS {table}")
-        # Row ids start again, so the flag scanner must re-check from the start. Moments that
-        # were already flagged (or dismissed) aren't added twice: flags.py merges by time.
-        conn.execute("DELETE FROM meta WHERE key IN ('flags_last_hold_id', 'flags_last_movement_id')")
-    conn.executescript(FEATURE_SCHEMA)
+        _forget_reextractable(conn)
     conn.execute("INSERT OR REPLACE INTO meta VALUES ('extractor_version', ?)", (str(EXTRACTOR_VERSION),))
     conn.commit()
 
@@ -605,7 +637,10 @@ def extract(db_path=DEFAULT_DB, rebuild=False, now_wall_ns=None):
     counts = {"movements": 0, "holds": 0, "clicks": 0}
     devices = {i: (n, json.loads(j or "{}")) for i, n, j in conn.execute("SELECT id, name, info_json FROM devices")}
 
+    with_raw = {r[0] for r in conn.execute("SELECT DISTINCT session_id FROM raw_chunks")}
     for sid, start_ns, end_ns in conn.execute("SELECT id, start_wall_ns, end_wall_ns FROM sessions").fetchall():
+        if sid not in with_raw:
+            continue                     # raw input already deleted: nothing left to extract
         is_open = end_ns is None or now - end_ns < SESSION_OPEN_GRACE_NS
         app_at = _AppLookup(conn, sid)
         for device_id in rawstore.devices(conn, sid, "hid"):
@@ -678,7 +713,8 @@ def _local_tz():
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--db", default=DEFAULT_DB)
-    parser.add_argument("--rebuild", action="store_true", help="discard all features and re-extract")
+    parser.add_argument("--rebuild", action="store_true",
+                        help="re-extract the features of every session whose raw input is still kept")
     parser.add_argument("--summary", action="store_true", help="print per-day feature summary")
     args = parser.parse_args()
 

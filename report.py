@@ -80,15 +80,20 @@ def build_html(conn, days=90, results=None, status=None, today=None):
         except Exception:
             return 0
 
+    # Days older than maintenance.FEATURE_KEEP_DAYS only exist as archived daily summaries.
+    old = (since.isoformat(),)
     coverage = {
-        "days": count("SELECT COUNT(DISTINCT date(start_wall_ns / 1e9, 'unixepoch', 'localtime')) FROM movements"
-                      " WHERE start_wall_ns >= ?", (since_ns,)),
+        "days": count("SELECT COUNT(*) FROM (SELECT date(start_wall_ns / 1000000000, 'unixepoch', 'localtime') AS d"
+                      " FROM movements WHERE start_wall_ns >= ?"
+                      " UNION SELECT day FROM archived_counts WHERE day >= ? AND movements > 0)", (since_ns,) + old),
         "movements": count("SELECT COUNT(*) FROM movements WHERE start_wall_ns >= ?", (since_ns,)),
         "holds": count("SELECT COUNT(*) FROM holds WHERE start_wall_ns >= ?", (since_ns,)),
         "clicks": count("SELECT COUNT(*) FROM clicks WHERE wall_ns >= ?", (since_ns,)),
         "keys": count("SELECT COUNT(*) FROM key_events k JOIN sessions s ON s.id = k.session_id"
                       " WHERE s.start_wall_ns + k.t_ns >= ?", (since_ns,)),
     }
+    for key in ("movements", "holds", "clicks", "keys"):
+        coverage[key] += count(f"SELECT SUM({key}) FROM archived_counts WHERE day >= ?", old)
 
     # ---- features table
     rows_html = []

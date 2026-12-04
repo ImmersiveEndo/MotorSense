@@ -4,14 +4,23 @@ MotorSense learns how you normally use your mouse, touchpad and (optionally) key
 
 | System | Download |
 |---|---|
-| Windows (most PCs) | `MotorSense-Setup-0.5.0-x64.exe` |
-| Windows on ARM | `MotorSense-Setup-0.5.0-arm64.exe` |
+| Windows (most PCs) | `MotorSense-Setup-0.5.1-x64.exe` |
+| Windows on ARM | `MotorSense-Setup-0.5.1-arm64.exe` |
 | Windows, without installing | `MotorSense-portable-x64.exe` |
-| Mac with Apple Silicon (M1 and later) | `MotorSense-0.5.0-macos-arm64.dmg` |
-| Mac with Intel | `MotorSense-0.5.0-macos-x64.dmg` |
-| Linux | `MotorSense-0.5.0-linux-x64.tar.gz` (or `-arm64`), then run `./install.sh` |
+| Mac with Apple Silicon (M1 and later) | `MotorSense-0.5.1-macos-arm64.dmg` |
+| Mac with Intel | `MotorSense-0.5.1-macos-x64.dmg` |
+| Linux | `MotorSense-0.5.1-linux-x64.tar.gz` (or `-arm64`), then run `./install.sh` |
 
 The apps aren't signed with a paid certificate yet. First-time steps for each system are in the [README](https://github.com/ImmersiveEndo/MotorSense#download).
+
+## What's new in 0.5.1
+
+- **Storage now levels off instead of growing.** The measurements MotorSense takes from your input (about 1 MB a day) were kept forever. After 60 days each day is now folded into the small daily summaries the trend analysis uses, so the data folder settles at roughly 150-200 MB. Flags, replays, reviews and the diary are always kept.
+- **Your history is safe across future updates.** An update that improves the analysis used to re-calculate everything from scratch, which would have lost every day whose raw input had already been deleted (older than 30 days). Now only the days that still have raw input are re-calculated.
+- **Less work while the computer is idle.** The recorder no longer writes to disk twice a second when nothing is happening, and the trend analysis only re-runs when there is something new.
+- **Recording can't silently stop.** If saving ever fails (disk full, database briefly busy), the input is kept and saved on the next try, and a recorder that stops is restarted.
+- Daily summaries near a daylight-saving change are no longer shifted by an hour.
+- The copyright and installer now carry the author's name.
 
 ## What's new in 0.5.0
 

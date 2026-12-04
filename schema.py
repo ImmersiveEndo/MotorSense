@@ -60,6 +60,8 @@ def open_db(path):
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(SCHEMA)
     rawstore.ensure_schema(conn)
+    import maintenance
+    maintenance.ensure_archive(conn)
     row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
     if row is None:
         conn.execute("INSERT INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))

@@ -45,7 +45,7 @@ if sys.platform != "win32":
 
 CAPTURE_VERSION = "1.0"
 
-import rawstore  # noqa: E402
+from capture_common import Batch, save_device  # noqa: E402
 from schema import DEFAULT_DB, SCHEMA, SCHEMA_VERSION, open_db  # noqa: E402,F401  (re-exported)
 
 FLUSH_INTERVAL_SEC = 0.5     # how often buffered events are committed to disk
@@ -660,7 +660,9 @@ class Capture:
         self._capture_thread = None
 
     def is_alive(self):
-        return self._capture_thread is not None and self._capture_thread.is_alive()
+        # The writer too: if it stopped, input would pile up in memory and never be saved.
+        return (self._capture_thread is not None and self._capture_thread.is_alive()
+                and self._writer_thread is not None and self._writer_thread.is_alive())
 
     def _now_ns(self):
         return time.perf_counter_ns() - self.start_perf_ns
@@ -895,9 +897,7 @@ class Capture:
         conn = self._conn
         sid = self.session_id
         device_ids = {}
-        raw = rawstore.Writer(sid)
-        contexts, key_rows = [], []
-        n_mouse = n_hid = 0
+        batch = Batch(sid)          # commits only when there's something to write (see capture_common)
         last_flush = last_system_check = time.monotonic()
         stopping = False
 
@@ -912,52 +912,48 @@ class Capture:
                 stopping = True
             elif item is not None:
                 kind = item[0]
-                if kind == "m":
-                    _, t_ns, msg_ms, handle, *rest = item
-                    raw.add("mouse", device_ids.get(handle), t_ns, (msg_ms, *rest))
-                    n_mouse += 1
-                elif kind == "k":
-                    _, t_ns, handle, hold_ms, flight_ms, is_mod = item
-                    key_rows.append((sid, t_ns, device_ids.get(handle), hold_ms, flight_ms, is_mod))
-                elif kind == "h":
-                    _, t_ns, handle, report = item
-                    raw.add("hid", device_ids.get(handle), t_ns, report)
-                    n_hid += 1
-                elif kind == "c":
-                    contexts.append((sid, item[1], item[2], item[3]))
-                elif kind == "d":
-                    _, handle, name, info = item
-                    conn.execute(
-                        "INSERT INTO devices (name, info_json, first_seen_wall_ns) VALUES (?, ?, ?)"
-                        " ON CONFLICT(name) DO UPDATE SET info_json=excluded.info_json",
-                        (name, json.dumps(info), time.time_ns()),
-                    )
-                    device_ids[handle] = conn.execute("SELECT id FROM devices WHERE name=?", (name,)).fetchone()[0]
+                try:
+                    if kind == "m":
+                        _, t_ns, msg_ms, handle, *rest = item
+                        batch.raw.add("mouse", device_ids.get(handle), t_ns, (msg_ms, *rest))
+                    elif kind == "k":
+                        _, t_ns, handle, hold_ms, flight_ms, is_mod = item
+                        batch.keys.append((sid, t_ns, device_ids.get(handle), hold_ms, flight_ms, is_mod))
+                    elif kind == "h":
+                        _, t_ns, handle, report = item
+                        batch.raw.add("hid", device_ids.get(handle), t_ns, report)
+                    elif kind == "c":
+                        batch.contexts.append((sid, item[1], item[2], item[3]))
+                    elif kind == "d":
+                        _, handle, name, info = item
+                        device_ids[handle] = save_device(conn, name, info)
+                except Exception as exc:      # keep recording whatever happens to one item
+                    self.callback_errors += 1
+                    self.last_error = repr(exc)
 
             now = time.monotonic()
             if now - last_system_check >= SYSTEM_RECHECK_SEC:
                 last_system_check = now
-                snap = system_snapshot(self.dpi_awareness)
-                if snap != self._system:
-                    self._system = snap
-                    contexts.append((sid, self._now_ns(), "system_change", json.dumps(snap)))
+                try:
+                    snap = system_snapshot(self.dpi_awareness)
+                    if snap != self._system:
+                        self._system = snap
+                        batch.contexts.append((sid, self._now_ns(), "system_change", json.dumps(snap)))
+                except Exception as exc:
+                    self.callback_errors += 1
+                    self.last_error = repr(exc)
 
             if stopping or now - last_flush >= FLUSH_INTERVAL_SEC:
                 last_flush = now
-                if len(raw):
-                    raw.flush(conn)
-                    self.events_written += n_mouse
-                    self.hid_reports_written += n_hid
-                    n_mouse = n_hid = 0
-                if key_rows:
-                    conn.executemany("INSERT INTO key_events VALUES (?,?,?,?,?,?)", key_rows)
-                    self.key_events_written += len(key_rows)
-                    key_rows.clear()
-                if contexts:
-                    conn.executemany("INSERT INTO context_events VALUES (?,?,?,?)", contexts)
-                    contexts.clear()
-                conn.execute("UPDATE sessions SET end_wall_ns=? WHERE id=?", (time.time_ns(), sid))
-                conn.commit()
+                if stopping or batch.due(now):
+                    try:
+                        written = batch.commit(conn)
+                        self.events_written += written.get("mouse", 0)
+                        self.hid_reports_written += written.get("hid", 0)
+                        self.key_events_written += written["key"]
+                    except Exception as exc:  # kept and retried on the next flush
+                        self.callback_errors += 1
+                        self.last_error = repr(exc)
 
             if stopping:
                 return

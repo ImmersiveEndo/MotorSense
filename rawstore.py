@@ -140,13 +140,29 @@ class Writer:
     def __len__(self):
         return sum(len(t) for t, _ in self.buffers.values())
 
-    def flush(self, conn):
-        """Write everything buffered; returns the number of events written."""
+    def counts(self):
+        """{kind: events buffered}."""
+        out = {}
+        for (kind, _), (times, _) in self.buffers.items():
+            out[kind] = out.get(kind, 0) + len(times)
+        return out
+
+    def write(self, conn):
+        """Insert everything buffered without committing or forgetting it: if the transaction
+        fails, the caller rolls back and the same events are written on the next try."""
         written = 0
         for (kind, device_id), (times, rows) in self.buffers.items():
             if times:
                 written += _write(conn, self.session_id, device_id, kind, times, rows)
+        return written
+
+    def clear(self):
         self.buffers.clear()
+
+    def flush(self, conn):
+        """Write everything buffered and forget it; returns the number of events written."""
+        written = self.write(conn)
+        self.clear()
         return written
 
 

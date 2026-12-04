@@ -167,7 +167,7 @@ def finish_mac_app(app):
         "CFBundleName": NAME, "CFBundleDisplayName": NAME,
         "CFBundleShortVersionString": config.APP_VERSION, "CFBundleVersion": config.APP_VERSION,
         "LSUIElement": True,                       # lives in the menu bar
-        "NSHumanReadableCopyright": "Apache License 2.0",
+        "NSHumanReadableCopyright": "Copyright 2026 Adit Sood. Apache License 2.0",
         "NSInputMonitoringUsageDescription": "MotorSense measures how your mouse and trackpad move, to notice "
                                              "changes over time. It never records what you type.",
     })
