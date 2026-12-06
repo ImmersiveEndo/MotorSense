@@ -1,10 +1,12 @@
 """MotorSense: the background tray app.
 
-Runs everything in one process:
+Runs everything in one app:
   * capture       records raw mouse/touchpad input (capture.py)
   * analysis      every few minutes: extract features, flag tremor moments;
                   every half hour: re-run the baseline / trend detection;
-                  daily: delete raw input older than the retention period
+                  daily: delete raw input older than the retention period.
+                  Runs in its own low-priority process (analysis_worker.py) so
+                  it never stalls the window.
   * tray icon     status, pause/resume, open dashboard, quit
   * dashboard     tkinter window (dashboard.py), opened from the tray
 
@@ -28,8 +30,6 @@ import config
 import system
 
 ANALYSIS_INTERVAL_S = 5 * 60
-BASELINE_INTERVAL_S = 30 * 60
-PRUNE_INTERVAL_S = 24 * 3600
 
 log = logging.getLogger("motorsense")
 
@@ -103,6 +103,7 @@ class App:
         self._report_next = False       # the next analysis was asked for with "Analyse now"
         self.gaming_until = None        # monotonic time Gaming mode switches itself off, or None
         self._analysis_lock = threading.Lock()
+        self._pool = None               # the analysis process (analysis_worker.py)
         self._last_baseline = 0.0
         self._last_prune = 0.0
         self._baseline_stale = True
@@ -204,71 +205,66 @@ class App:
         except Exception:
             pass
 
+    def _worker(self):
+        """The analysis process (analysis_worker.py), started on first use and restarted if it died."""
+        if self._pool is None:
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+            import analysis_worker
+            log_path = os.path.splitext(config.LOG_PATH)[0] + "-analysis.log"
+            self._pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"),
+                                             initializer=analysis_worker.init_worker, initargs=(log_path,))
+        return self._pool
+
+    def _stop_worker(self):
+        pool, self._pool = self._pool, None
+        if pool is None:
+            return
+        procs = list(getattr(pool, "_processes", {}).values())
+        pool.shutdown(wait=False, cancel_futures=True)
+        for p in procs:                      # don't wait for an analysis in progress; SQLite rolls it back
+            try:
+                p.terminate()
+            except Exception:
+                pass
+
     def run_analysis(self, force_baseline=False, manual=False):
-        import baseline
-        import features
-        import flags
-        import maintenance
-        from schema import open_db
+        from concurrent.futures.process import BrokenProcessPool
+        import analysis_worker
 
         with self._analysis_lock:
-            started = time.perf_counter()
-            counts = features.extract(config.DB_PATH)
-            conn = open_db(config.DB_PATH)
+            results_before = self.results
+            state = {"last_baseline": self._last_baseline, "last_prune": self._last_prune,
+                     "baseline_stale": self._baseline_stale, "baseline_day": self._baseline_day,
+                     "keys_mark": self._keys_mark, "have_results": self.results is not None}
+            self._baseline_stale = False          # set again below if something changes meanwhile
+            settings = {"raw_retention_days": self.settings["raw_retention_days"],
+                        "notify_uncertain": self.settings.get("notify_uncertain", True)}
+            args = (config.DB_PATH, settings, state, force_baseline)
             try:
-                flags.ensure_schema(conn)
-                new_moments = flags.scan_moments(conn)
-                now = time.time()
-                # The trend analysis reads every measurement, so it's only re-run when something
-                # it depends on changed: new measurements, typing, a new day, or a change you made.
-                keys_mark = conn.execute("SELECT MAX(rowid) FROM key_events").fetchone()[0]
-                if any(counts.values()) or keys_mark != self._keys_mark:
-                    self._baseline_stale = True
-                self._keys_mark = keys_mark
-                stale = self._baseline_stale or time.strftime("%Y-%m-%d") != self._baseline_day
-                if force_baseline or self.results is None or (
-                        stale and now - self._last_baseline >= BASELINE_INTERVAL_S):
-                    results = baseline.evaluate_db(conn)      # leaves out diary-excluded days
-                    flags.record_trends(conn, results)
-                    self.results = results
-                    self.status = baseline.status(results)
-                    conn.execute("INSERT OR REPLACE INTO meta VALUES ('last_status', ?)",
-                                 (json.dumps(self.status, default=str),))
-                    conn.commit()
-                    self._last_baseline = now
-                    self._baseline_stale = False
-                    self._baseline_day = time.strftime("%Y-%m-%d")
-                try:
-                    maintenance.compact(conn)
-                except Exception:
-                    log.exception("Could not compact raw input")
-                if now - self._last_prune >= PRUNE_INTERVAL_S:
-                    retention = int(self.settings["raw_retention_days"])
-                    pruned = maintenance.prune_raw(conn, retention)
-                    if pruned:
-                        log.info("Deleted raw input of %d old sessions", pruned)
-                    try:
-                        # Kept at least a week longer than raw input, so re-extraction never overlaps.
-                        archived = maintenance.archive_features(
-                            conn, max(maintenance.FEATURE_KEEP_DAYS, retention + 7))
-                        if archived:
-                            log.info("Folded %d old measurements into daily summaries", archived)
-                    except Exception:
-                        log.exception("Could not archive old measurements")
-                    self._last_prune = now
-                notes = flags.take_notifications(conn, self.settings.get("notify_uncertain", True))
-                try:
-                    import context
-                    questions = context.update_questions(conn, context.Classifier(conn))
-                except Exception:
-                    log.exception("Could not update the app questions")
-                    questions = []
-            finally:
-                conn.close()
+                out = self._worker().submit(analysis_worker.analyse, *args).result()
+            except BrokenProcessPool:
+                log.warning("The analysis process stopped; starting a new one")
+                self._stop_worker()
+                out = self._worker().submit(analysis_worker.analyse, *args).result()
+            except Exception:
+                self._baseline_stale = self._baseline_stale or state["baseline_stale"]
+                raise
+            st = out["state"]
+            self._last_baseline, self._last_prune = st["last_baseline"], st["last_prune"]
+            self._baseline_day, self._keys_mark = st["baseline_day"], st["keys_mark"]
+            self._baseline_stale = self._baseline_stale or st["baseline_stale"]
+            if out["results"] is not None:
+                # A diary or app change made in the window during the analysis clears self.results;
+                # keep it cleared so the trends are recalculated with that change.
+                if not (results_before is not None and self.results is None):
+                    self.results = out["results"]
+                self.status = out["status"]
             self.last_analysis = time.time()
-            log.info("Analysis: %s, %d new flags, %.1f s", counts, len(new_moments), time.perf_counter() - started)
+            counts, notes = out["counts"], out["notes"]
+            log.info("Analysis: %s, %d new flags, %.1f s", counts, out["new_flags"], out["seconds"])
         self.notify(notes)
-        self._ask_about_apps(questions)
+        self._ask_about_apps(out["questions"])
         if manual:
             self._report_manual_analysis(counts, notes)
         self.refresh_tray()
@@ -565,6 +561,7 @@ class App:
         self._stop.set()
         self._wake.set()
         self.stop_capture()
+        self._stop_worker()
         if self.icon is not None:
             try:
                 self.icon.stop()
@@ -683,4 +680,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()      # the packaged app's analysis process starts here
     sys.exit(main())

@@ -74,6 +74,15 @@ def test_hold_with_5hz_tremor():
     assert h["tremor_peak_hz"] == pytest.approx(5.0, abs=0.8)
     assert h["tremor_rms_mm"] == pytest.approx(amp / math.sqrt(2), rel=0.25)
     assert h["tremor_band_ratio"] > 0.8
+    assert h["tremor_rhythm"] > 0.7                                         # one steady peak
+
+
+def test_random_unsteadiness_is_not_rhythmic():
+    rng = np.random.default_rng(3)
+    t = np.arange(0, 4.0, 1 / TOUCHPAD_HZ)
+    wobble = np.cumsum(rng.normal(0, 0.01, (2, len(t))), axis=1)          # random wandering, no rhythm
+    _, holds = features.analyse_stroke(t, quantise(50 + wobble[0]), quantise(30 + wobble[1]))
+    assert holds and all(h["tremor_rhythm"] < 0.5 for h in holds)
 
 
 @pytest.mark.parametrize("freq", [4.0, 6.0, 9.0])

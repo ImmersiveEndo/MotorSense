@@ -6,7 +6,7 @@ import os
 import sys
 
 APP_NAME = "MotorSense"
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.5.2"
 
 FROZEN = getattr(sys, "frozen", False)          # True when running as the PyInstaller .exe
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -14,8 +14,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 def data_dir():
     """The installed app keeps data in %LOCALAPPDATA% (macOS: ~/Library/Application Support, Linux:
-    $XDG_DATA_HOME); running from source keeps it in ./data."""
-    if FROZEN:
+    $XDG_DATA_HOME); running from source keeps it in ./data. MOTORSENSE_DATA_DIR overrides both
+    (the build's self-test uses an empty folder, so it never touches or waits on your own data)."""
+    if os.environ.get("MOTORSENSE_DATA_DIR"):
+        path = os.environ["MOTORSENSE_DATA_DIR"]
+    elif FROZEN:
         if sys.platform == "win32":
             root = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
         elif sys.platform == "darwin":

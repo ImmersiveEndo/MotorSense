@@ -19,8 +19,7 @@ ACTIONS = (
     ("close", "Close the window (keeps running in the tray)", "any"),
     ("review_yes", "Flag: yes, it was a tremor", "flags"),
     ("review_no", "Flag: no, it wasn't", "flags"),
-    ("review_unsure", "Flag: not sure", "flags"),
-    ("review_test", "Flag: I was testing", "flags"),
+    ("review_disregard", "Flag: disregard (not sure, or I was testing)", "flags"),
     ("play", "Replay: play / pause", "flags"),
     ("restart", "Replay: restart", "flags"),
 )
@@ -30,7 +29,7 @@ SCOPE = {a: scope for a, _, scope in ACTIONS}
 DEFAULTS = {
     "page_overview": "Ctrl+1", "page_flags": "Ctrl+2", "page_trends": "Ctrl+3", "page_diary": "Ctrl+4",
     "page_apps": "Ctrl+5", "page_settings": "Ctrl+6", "refresh": "F5", "close": "Esc",
-    "review_yes": "Y", "review_no": "N", "review_unsure": "U", "review_test": "T",
+    "review_yes": "Y", "review_no": "N", "review_disregard": "D",
     "play": "Space", "restart": "R",
 }
 

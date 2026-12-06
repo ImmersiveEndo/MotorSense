@@ -16,7 +16,8 @@ def add_reviewed(conn, n, peak, review, rng):
     for _ in range(n):
         details = {"duration_s": 2.0, "tremor_rms_mm": float(rng.uniform(0.03, 0.06)),
                    "tremor_peak_hz": float(peak + rng.normal(0, 0.4)),
-                   "tremor_band_ratio": float(rng.uniform(0.4, 0.7)), "jitter_rms_mm": 0.05}
+                   "tremor_band_ratio": float(rng.uniform(0.4, 0.7)),
+                   "tremor_rhythm": float(rng.uniform(0.5, 0.7)), "jitter_rms_mm": 0.05}
         conn.execute("INSERT INTO flags (created_wall_ns, kind, level, details_json, review)"
                      " VALUES (?, 'hold_tremor', 'uncertain', ?, ?)", (DAY0, json.dumps(details), review))
     conn.commit()
@@ -40,8 +41,8 @@ def test_learns_what_you_call_tremor_and_applies_it(tmp_path):
     assert m is not None and m["n"] == 30 and m["accuracy"] >= 0.85
     assert "trained on 30" in M.status_text(conn)
 
-    add_hold(conn, 100, 0.03, 0.4, peak=10.0)      # uncertain, the kind you dismiss -> not shown
-    add_hold(conn, 200, 0.03, 0.4, peak=5.0)       # uncertain, the kind you confirm -> upgraded
+    add_hold(conn, 100, 0.045, 0.6, peak=10.0)      # uncertain, the kind you dismiss -> not shown
+    add_hold(conn, 200, 0.045, 0.6, peak=5.0)      # uncertain, the kind you confirm -> upgraded
     add_hold(conn, 300, 0.09, 0.8, peak=10.0)      # likely by the rules: never hidden by the model
     conn.commit()
     flags.scan_moments(conn, now_ns=DAY0)

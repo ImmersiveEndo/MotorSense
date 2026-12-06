@@ -2,12 +2,12 @@
 
 Moment flags
     Individual holds (finger resting on the touchpad) or slow movements that
-    look like tremor. 'likely' = strong, rhythmic 4-12 Hz motion; 'uncertain'
+    look like tremor. 'likely' = large, steadily rhythmic 4-12 Hz motion; 'uncertain'
     = weaker or less rhythmic. Each flag stores a short clip of the raw finger
     trace (kept even after raw data is deleted) so it can be replayed and
     reviewed in the dashboard.
 
-    Reviews are the user's labels: 'tremor', 'not_tremor' or 'unsure'. Labels
+    Reviews are the user's labels: 'tremor', 'not_tremor' or 'disregarded'. Labels
     are kept as training data for a future model, and 'not_tremor' reviews
     already raise the bar for 'uncertain' flags so the same kind of moment
     stops being flagged.
@@ -28,10 +28,16 @@ import numpy as np
 import baseline as B
 import features as F
 
-HOLD_LIKELY_RMS = 0.05          # mm of 4-12 Hz motion while resting...
-HOLD_LIKELY_RATIO = 0.5         # ...and at least half the resting motion is in that band
+# Rest flags need size *and* rhythm (features.rhythm_measures: the share of the motion in one
+# spectral peak above the background). Calibrated in 0.5.2 on 722 real touchpad rests of one
+# healthy user, with and without simulated tremor added (4 and 8 Hz):
+#   real rests                     0 flagged (their peaks sit at ~3 Hz, below PEAK_RANGE_HZ)
+#   0.1 mm peak-to-peak tremor     ~90% uncertain, 0% likely
+#   0.3 mm peak-to-peak tremor     100% uncertain, ~97% likely
+HOLD_LIKELY_RMS = 0.05          # mm of 3-15 Hz motion while resting...
+HOLD_LIKELY_RHYTHM = 0.7        # ...and most of the resting motion is one steady rhythm
 HOLD_UNCERTAIN_RMS = 0.025
-HOLD_UNCERTAIN_RATIO = 0.35
+HOLD_UNCERTAIN_RHYTHM = 0.5
 PEAK_RANGE_HZ = (3.5, 12.5)
 MOVE_UNCERTAIN_RMS = 0.12       # absolute floor for tremor-while-moving flags (see personal_move_threshold)
 MOVE_MAX_MEAN_SPEED = 60.0      # only slow movements (fast ones leak into the band)
@@ -45,19 +51,22 @@ FEEDBACK_MIN = 3                # dismissals needed before thresholds adapt
 FEEDBACK_DAYS = 90
 
 LEVEL_RANK = {"uncertain": 0, "likely": 1, "notice": 2, "warning": 3}
-REVIEWS = ("unreviewed", "tremor", "not_tremor", "unsure", "acknowledged", "test")
-# acknowledged: trend flags. test: you were deliberately imitating a tremor. Test moments (and the
-# few minutes around them) are left out of everything that learns from you: the personal model,
-# the threshold feedback, your movement-tremor threshold and the trend baseline.
+REVIEWS = ("unreviewed", "tremor", "not_tremor", "disregarded", "acknowledged", "test")
+# acknowledged: trend flags. disregarded: you weren't sure, or were deliberately imitating a tremor;
+# the flag is hidden. test: made by the tremor simulator. Disregarded and test moments (and the few
+# minutes around them) are left out of everything that learns from you: the personal model, the
+# threshold feedback, your movement-tremor threshold and the trend baseline.
+LEFT_OUT = ("disregarded", "test")
 TEST_MARGIN_S = 120
 
 
 def test_windows(conn):
-    """(start_ns, end_ns) around each flag you marked as a test."""
+    """(start_ns, end_ns) around each flag you disregarded or the simulator made."""
     m = TEST_MARGIN_S * 10**9
     try:
         return [(a - m, b + m) for a, b in conn.execute(
-            "SELECT start_wall_ns, end_wall_ns FROM flags WHERE review='test' AND start_wall_ns IS NOT NULL")]
+            "SELECT start_wall_ns, end_wall_ns FROM flags WHERE review IN ('disregarded', 'test')"
+            " AND start_wall_ns IS NOT NULL")]
     except Exception:
         return []
 
@@ -91,6 +100,9 @@ CREATE TABLE IF NOT EXISTS flags (
 
 def ensure_schema(conn):
     conn.executescript(SCHEMA)
+    # 0.5.2 merged "Not sure" and "I was testing" into "Disregard" (simulator flags stay 'test').
+    conn.execute("UPDATE flags SET review='disregarded' WHERE review='unsure'"
+                 " OR (review='test' AND details_json NOT LIKE '%\"simulated\"%')")
     conn.commit()
 
 
@@ -171,19 +183,20 @@ def personal_move_threshold(conn, now_ns, timeline=None):
 
 
 def classify_hold(h, th):
-    rms, ratio, peak = h["tremor_rms_mm"], h["tremor_band_ratio"], h["tremor_peak_hz"]
-    if rms is None or ratio is None or peak is None:
+    rms, rhythm, peak = h["tremor_rms_mm"], h["tremor_rhythm"], h["tremor_peak_hz"]
+    if rms is None or rhythm is None or peak is None:
         return None
     if not PEAK_RANGE_HZ[0] <= peak <= PEAK_RANGE_HZ[1]:
         return None
-    if rms >= th["hold_likely_rms"] and ratio >= HOLD_LIKELY_RATIO:
+    if rms >= th["hold_likely_rms"] and rhythm >= HOLD_LIKELY_RHYTHM:
         return "likely"
-    if rms >= th["hold_uncertain_rms"] and ratio >= HOLD_UNCERTAIN_RATIO:
+    if rms >= th["hold_uncertain_rms"] and rhythm >= HOLD_UNCERTAIN_RHYTHM:
         return "uncertain"
     return None
 
 
-HOLD_DETAILS = ("duration_s", "tremor_rms_mm", "tremor_peak_hz", "tremor_band_ratio", "jitter_rms_mm", "app")
+HOLD_DETAILS = ("duration_s", "tremor_rms_mm", "tremor_peak_hz", "tremor_band_ratio", "tremor_rhythm",
+                "jitter_rms_mm", "app")
 MOVE_DETAILS = ("duration_s", "tremor_rms_mm", "mean_speed", "path_speed", "path_mm", "app")
 
 
@@ -316,7 +329,7 @@ def scan_moments(conn, now_ns=None):
     th = thresholds(conn, now_ns, hold_feedback=personal is None, timeline=timeline)
     per_day = dict(conn.execute(
         "SELECT strftime('%Y-%m-%d', start_wall_ns / 1e9, 'unixepoch', 'localtime'), COUNT(*) FROM flags"
-        " WHERE kind IN ('hold_tremor','movement_tremor') AND review NOT IN ('not_tremor', 'test') GROUP BY 1").fetchall())
+        " WHERE kind IN ('hold_tremor','movement_tremor') AND review NOT IN ('not_tremor', 'disregarded', 'test') GROUP BY 1").fetchall())
     new_ids = []
     old_factory = conn.row_factory
     conn.row_factory = db.Row
@@ -325,7 +338,7 @@ def scan_moments(conn, now_ns=None):
         for h in conn.execute("SELECT * FROM holds WHERE id > ? ORDER BY id", (last_hold,)).fetchall():
             level, details = judge_hold(h, th, personal) if _everyday(timeline, h["start_wall_ns"]) else (None, None)
             if level:
-                fid = _add_moment(conn, "hold_tremor", level, h, h["tremor_rms_mm"] * h["tremor_band_ratio"],
+                fid = _add_moment(conn, "hold_tremor", level, h, h["tremor_rms_mm"] * h["tremor_rhythm"],
                                   details, now_ns, per_day)
                 if fid:
                     new_ids.append(fid)

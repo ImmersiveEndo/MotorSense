@@ -29,7 +29,7 @@ MIN_PER_CLASS = 5
 SUPPRESS_P = 0.15
 UPGRADE_P = 0.90
 L2 = 1.0
-FEATURES = ("log_rms", "ratio", "peak_hz", "log_jitter", "duration")
+FEATURES = ("log_rms", "ratio", "rhythm", "peak_hz", "log_jitter", "duration")
 
 
 def feature_vector(details):
@@ -37,6 +37,7 @@ def feature_vector(details):
         return [
             math.log(max(details["tremor_rms_mm"], 1e-4)),
             float(details["tremor_band_ratio"]),
+            float(details["tremor_rhythm"]),      # flags from before 0.5.2 don't have it: skipped
             float(details["tremor_peak_hz"]),
             math.log(max(details.get("jitter_rms_mm") or details["tremor_rms_mm"], 1e-4)),
             float(details.get("duration_s") or 1.0),
@@ -92,13 +93,15 @@ def train(conn):
         m = _fit(X[keep], y[keep], iters=300)
         correct += (predict_vector(m, X[i]) >= 0.5) == bool(y[i])
     model = _fit(X, y)
-    model.update(n=int(len(y)), n_tremor=int(y.sum()), accuracy=correct / len(y), trained_at=time.time())
+    model.update(n=int(len(y)), n_tremor=int(y.sum()), accuracy=correct / len(y), trained_at=time.time(),
+                 features=list(FEATURES))
     return model
 
 
 def load(conn):
     row = conn.execute("SELECT value FROM meta WHERE key='tremor_model'").fetchone()
-    return json.loads(row[0]) if row else None
+    model = json.loads(row[0]) if row else None
+    return model if model is None or model.get("features") == list(FEATURES) else None
 
 
 def save(conn, model):
@@ -110,8 +113,8 @@ def refresh(conn):
     """Retrain if the number of answers changed. Returns the current model (or None)."""
     current = load(conn)
     X, y = training_data(conn)
-    if current is not None and current.get("n") == len(y):
-        return current
+    if current is not None and current.get("n") == len(y) and current.get("features") == list(FEATURES):
+        return current                    # (a model from an older version, with other inputs, is retrained)
     model = train(conn)
     if model is None:
         conn.execute("DELETE FROM meta WHERE key='tremor_model'")

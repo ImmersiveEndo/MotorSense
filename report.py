@@ -140,7 +140,8 @@ def build_html(conn, days=90, results=None, status=None, today=None):
     for t, _level, _review, details_json in confirmed[-30:]:
         d = json.loads(details_json or "{}")
         freq = f"{d['tremor_peak_hz']:.1f} Hz" if d.get("tremor_peak_hz") else "–"
-        share = f"{d['tremor_band_ratio'] * 100:.0f}%" if d.get("tremor_band_ratio") else "–"
+        share = d.get("tremor_rhythm", d.get("tremor_band_ratio"))      # older flags: the 4-12 Hz share
+        share = f"{share * 100:.0f}%" if share is not None else "–"
         confirmed_rows.append(
             f"<tr><td>{datetime.fromtimestamp(t / 1e9):%d %b %Y %H:%M}</td><td class='num'>{freq}</td>"
             f"<td class='num'>{d.get('tremor_rms_mm', 0):.3f} mm</td><td class='num'>{share}</td>"
@@ -222,7 +223,7 @@ daily values for the period with the person's usual range shaded; squares mark d
 <h2>Possible tremor moments</h2>
 <p>{len(moments)} flagged in this period ({by(1, 'likely')} rated likely, {by(1, 'uncertain')} uncertain).
 Reviewed by the user: {by(2, 'tremor')} confirmed as tremor, {by(2, 'not_tremor')} not tremor,
-{by(2, 'unsure')} unsure, {by(2, 'unreviewed')} not reviewed.</p>
+{by(2, 'disregarded')} disregarded, {by(2, 'unreviewed')} not reviewed.</p>
 {('<table><tr><th>When</th><th>Frequency</th><th>Size (RMS)</th><th>Rhythmic share</th><th>App in use</th></tr>'
   + confirmed_html + '</table>') if confirmed else '<p class="muted">No moments were confirmed as tremor.</p>'}
 <p class="muted">{_e(M.status_text(conn))}</p>

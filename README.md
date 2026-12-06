@@ -52,8 +52,8 @@ whose pages are listed down the left:
   your doctor**, a printable summary that opens in your browser (print or
   "Save as PDF").
 - **Flags**: moments that looked like tremor, with a magnified replay of
-  the finger trace. Mark each one as tremor / not tremor / unsure, or
-  "I was testing" if you were deliberately imitating a tremor (those moments
+  the finger trace. Mark each one as tremor / not tremor, or
+  "Disregard" if you're not sure or were deliberately imitating a tremor (those moments
   are kept out of everything MotorSense learns from). Answers can be changed
   for 24 hours under "Recently reviewed". After 20 answers a **personal
   tremor model** learns what you consider tremor.
@@ -87,8 +87,8 @@ version through the same detector, thresholds and personal model the app uses
 all day. The table shows which sizes would be caught. The simulated tremor
 wanders in frequency, swells and fades, and moves along an ellipse, and is
 rounded to the touchpad's own resolution, so it behaves like a real one would
-on your hardware. "Send a test flag" saves one result as a flag (marked "I was
-testing", so nothing learns from it) and sends its notification, to check the
+on your hardware. "Send a test flag" saves one result as a flag (marked as a
+test, so nothing learns from it) and sends its notification, to check the
 whole path end to end. This checks the detector's sensitivity on your setup;
 it is not a substitute for testing on people with real tremor.
 
@@ -108,7 +108,7 @@ Settings > Keyboard shortcuts (for example if Ctrl+number is taken by PowerToys)
 | Tab / Shift+Tab | Move between controls (Space or Enter presses buttons and ticks boxes) |
 | Up / Down in the flag list | Previous / next flag |
 | Enter or double-click on an app (Apps) | Change its kind |
-| Y / N / U / T | Answer the selected flag: yes / no / not sure / I was testing |
+| Y / N / D | Answer the selected flag: yes / no / disregard |
 | Space, R | Play or pause the replay, restart it |
 | Delete | Delete the selected diary entry (asks first) |
 | F5 | Refresh |
@@ -199,13 +199,13 @@ automatically.
 |---|---|---|
 | Capture | `capture.py` (Windows), `capture_mac.py`, `capture_linux.py`, `capture_common.py`, `touchpad.py` | Raw mouse reports (before pointer acceleration), touchpad finger contacts (mm, hardware timestamps), optional keystroke timing |
 | Storage | `schema.py`, `db.py`, `rawstore.py`, `maintenance.py` | Database layout; encrypted SQLite (SQLCipher, key protected by DPAPI on Windows or the system keychain on macOS / Linux); raw input in compressed chunks; retention and giving space back |
-| Features | `features.py` | Splits input into movements, rests (holds) and clicks. Measures speed, smoothness, corrections and 4-12 Hz tremor |
+| Features | `features.py` | Splits input into movements, rests (holds) and clicks. Measures speed, smoothness, corrections and 4-12 Hz tremor. Rests: slow drift removed (line fit + 1 Hz high-pass), multitaper spectrum, and a "rhythm" score: how much of the motion sits in one spectral peak above the background, which separates a steady tremor from random unsteadiness |
 | Baseline | `baseline.py`, `diary.py` | Daily values per time of day. A generic baseline is blended into a personal one as history builds up. CUSUM change detection against the last 7-90 days and against your first month. Diary-excluded days are left out |
 | Context | `context.py` | What kind of app was in use at each moment (everyday, chat, video, launcher, game, drawing, remote, left out), the game-detection model and its questions |
 | Flags | `flags.py`, `model.py` | "Likely" / "uncertain" tremor moments with replay clips, trend flags, review feedback, and a personal logistic-regression model trained on your answers |
 | Testing | `simulate.py` | Simulated tremor added to a recording of your own finger, run through the real detector (Settings > Test tremor detection) |
 | Report | `report.py` | Self-contained printable HTML summary for a clinician |
-| App | `app.py`, `dashboard.py`, `notifier.py`, `themes.py`, `config.py`, `system.py`, `shortcuts.py`, `icon.py` | Tray app, scheduled analysis, notifications, dashboard and themes, OS differences (recorder, single instance, open files, dark mode, start at login) |
+| App | `app.py`, `analysis_worker.py`, `dashboard.py`, `notifier.py`, `themes.py`, `config.py`, `system.py`, `shortcuts.py`, `icon.py` | Tray app, scheduled analysis (in its own low-priority process, so it never stalls the window), notifications, dashboard and themes, OS differences (recorder, single instance, open files, dark mode, start at login) |
 | Packaging | `build.py`, `installer.iss`, `requirements-app.txt`, `.github/workflows/build.yml` | Clean-environment PyInstaller build: Windows installer (Inno Setup) and portable exe, macOS `.dmg`, Linux `.tar.gz`; CI builds every platform natively and publishes releases |
 
 Debug tools: `python capture.py` (record only), `python dbstats.py` (data

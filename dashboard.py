@@ -3,7 +3,7 @@
 Tabs:
   Overview  current status, learning progress, today's activity
   Flags     flagged moments with a magnified replay of the finger trace and
-            its 4-12 Hz component; review each as tremor / not tremor / unsure
+            its 4-12 Hz component; review each as tremor / not tremor / disregard
   Trends    each feature's daily values against your usual range
   Settings  appearance (theme, text size, font, motion), start with Windows,
             notifications, data retention, delete data
@@ -41,8 +41,9 @@ HEADLINE = {
 KIND_LABEL = {"hold_tremor": "Resting tremor", "movement_tremor": "Tremor while moving",
               "trend": "Sustained change", "population": "Outside typical range"}
 LEVEL_LABEL = {"likely": "Likely", "uncertain": "Uncertain", "notice": "Notice", "warning": "Warning"}
-REVIEW_LABEL = {"unreviewed": "New", "tremor": "Tremor", "not_tremor": "Not tremor", "unsure": "Unsure",
+REVIEW_LABEL = {"unreviewed": "New", "tremor": "Tremor", "not_tremor": "Not tremor", "disregarded": "Disregarded",
                 "acknowledged": "Seen", "test": "Test"}
+SHOWN = "review != 'disregarded'"           # disregarded flags only reappear under "Recently reviewed"
 RECENT_HOURS = 24
 # label -> (WHERE clause, parameters, ORDER BY)
 FILTERS = {
@@ -50,13 +51,13 @@ FILTERS = {
     f"Recently reviewed ({RECENT_HOURS} h)": lambda: (
         "review != 'unreviewed' AND reviewed_wall_ns >= ?",
         (time.time_ns() - RECENT_HOURS * 3600 * 10**9,), "reviewed_wall_ns DESC"),
-    "All": lambda: ("1=1", (), "COALESCE(start_wall_ns, created_wall_ns) DESC"),
-    "Likely tremor": lambda: ("level = 'likely'", (), "COALESCE(start_wall_ns, created_wall_ns) DESC"),
-    "Uncertain": lambda: ("level = 'uncertain'", (), "COALESCE(start_wall_ns, created_wall_ns) DESC"),
+    "All": lambda: (SHOWN, (), "COALESCE(start_wall_ns, created_wall_ns) DESC"),
+    "Likely tremor": lambda: ("level = 'likely' AND " + SHOWN, (), "COALESCE(start_wall_ns, created_wall_ns) DESC"),
+    "Uncertain": lambda: ("level = 'uncertain' AND " + SHOWN, (), "COALESCE(start_wall_ns, created_wall_ns) DESC"),
     "Sustained changes": lambda: ("kind IN ('trend', 'population')", (),
                                   "COALESCE(start_wall_ns, created_wall_ns) DESC"),
 }
-ALL_CAUGHT_UP = ("All caught up. Anything you've answered in the last 24 hours is under 'Recently reviewed', "
+ALL_CAUGHT_UP = ("All caught up. Anything you've answered (or disregarded) in the last 24 hours is under 'Recently reviewed', "
                  "where you can change your answer.")
 DISCLAIMER = ("MotorSense is not a medical device and cannot diagnose Parkinson's disease or any other "
               "condition. Changes in how you use a mouse or touchpad have many ordinary causes. If you are "
@@ -449,8 +450,7 @@ class Dashboard(tk.Toplevel):
             key = next(k for k in self.tabs if str(self.tabs[k]) == self.nb.select())
             self.nav[key].focus_set()          # Up/Down move between pages
 
-    REVIEWS = {"review_yes": "tremor", "review_no": "not_tremor", "review_unsure": "unsure",
-               "review_test": "test"}
+    REVIEWS = {"review_yes": "tremor", "review_no": "not_tremor", "review_disregard": "disregarded"}
 
     def _on_key(self, event):
         """Run the action bound to this key (Settings > Keyboard shortcuts)."""
@@ -485,14 +485,15 @@ class Dashboard(tk.Toplevel):
         return "break"
 
     def _flag_help(self):
-        return ("Answers stay on this computer and help MotorSense learn your patterns. If you were "
-                "deliberately imitating a tremor, choose \"I was testing\": it is then kept out of everything "
-                "MotorSense learns from.\n" + self._key_hint())
+        return ("Answers stay on this computer and help MotorSense learn your patterns. If you're not sure, "
+                "or you were deliberately imitating a tremor, choose \"Disregard\": the flag is hidden, and it "
+                "and the minutes around it are kept out of everything MotorSense learns from. It stays under "
+                "'Recently reviewed' for 24 hours in case you change your mind.\n" + self._key_hint())
 
     def _key_hint(self):
         k = self.keys
-        parts = [(k["review_yes"], "yes"), (k["review_no"], "no"), (k["review_unsure"], "not sure"),
-                 (k["review_test"], "testing"), (k["play"], "play/pause"), (k["restart"], "restart")]
+        parts = [(k["review_yes"], "yes"), (k["review_no"], "no"), (k["review_disregard"], "disregard"),
+                 (k["play"], "play/pause"), (k["restart"], "restart")]
         text = ", ".join(f"{combo} {what}" for combo, what in parts if combo)
         return f"Keys: {text}, Up/Down next flag." if text else "Up/Down: next flag."
 
@@ -890,8 +891,8 @@ class Dashboard(tk.Toplevel):
         self.review_question.pack(anchor="w")
         buttons = ttk.Frame(self.review_frame, style="Card.TFrame")
         buttons.pack(anchor="w", pady=self.sp(4))
-        for text, value in (("Yes, it was", "tremor"), ("No, it wasn't", "not_tremor"), ("Not sure", "unsure"),
-                            ("I was testing", "test")):
+        for text, value in (("Yes, it was", "tremor"), ("No, it wasn't", "not_tremor"),
+                            ("Disregard", "disregarded")):
             ttk.Button(buttons, text=text, command=lambda v=value: self._review(v)).pack(side="left",
                                                                                        padx=(0, self.sp(6)))
         note_row = ttk.Frame(self.review_frame, style="Card.TFrame")
@@ -975,9 +976,11 @@ class Dashboard(tk.Toplevel):
             self.fd_title.configure(text=f"{LEVEL_LABEL[fl['level']]} tremor {what}")
             info = [when]
             if details.get("tremor_peak_hz"):
-                info.append(f"Rhythmic motion of about {details['tremor_rms_mm']:.3f} mm at "
-                            f"{details['tremor_peak_hz']:.1f} Hz ({details['tremor_band_ratio'] * 100:.0f}% of "
-                            f"the resting motion).")
+                share = details.get("tremor_rhythm")
+                share = (f"{share * 100:.0f}% of the resting motion is one steady rhythm" if share is not None
+                         else f"{details['tremor_band_ratio'] * 100:.0f}% of the resting motion is at 4-12 Hz")
+                info.append(f"Motion of about {details['tremor_rms_mm']:.3f} mm at "
+                            f"{details['tremor_peak_hz']:.1f} Hz ({share}).")
             else:
                 info.append(f"About {details.get('tremor_rms_mm', 0):.3f} mm of 4-12 Hz motion while moving.")
             if details.get("simulated"):
@@ -1193,7 +1196,7 @@ class Dashboard(tk.Toplevel):
             flags.set_review(conn, self.flag["id"], value, self.note.get().strip() or None)
         finally:
             conn.close()
-        self.app._baseline_stale = True       # "test" answers leave their minutes out of the trends
+        self.app._baseline_stale = True       # disregarded minutes leave the trends
         self.flag["review"] = value
         current = self.flag["id"]
         self._refresh_flag_list()

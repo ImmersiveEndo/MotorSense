@@ -26,10 +26,11 @@ def make_db(tmp_path):
     return conn
 
 
-def add_hold(conn, t_s, rms, ratio, peak=5.0, duration=2.0):
+def add_hold(conn, t_s, rms, rhythm, peak=5.0, duration=2.0):
     conn.execute("INSERT INTO holds (session_id, device_id, start_wall_ns, duration_s, drift_mm_s, jitter_rms_mm,"
-                 " tremor_rms_mm, tremor_peak_hz, tremor_band_ratio, app) VALUES (1,1,?,?,0,?,?,?,?,'x.exe')",
-                 (DAY0 + int(t_s * S), duration, rms, rms, peak, ratio))
+                 " tremor_rms_mm, tremor_peak_hz, tremor_band_ratio, tremor_rhythm, app)"
+                 " VALUES (1,1,?,?,0,?,?,?,?,?,'x.exe')",
+                 (DAY0 + int(t_s * S), duration, rms, rms, peak, rhythm, rhythm))
 
 
 def levels(conn):
@@ -39,7 +40,7 @@ def levels(conn):
 def test_hold_classification(tmp_path):
     conn = make_db(tmp_path)
     add_hold(conn, 10, 0.08, 0.7)            # strong rhythmic -> likely
-    add_hold(conn, 100, 0.03, 0.4)           # weaker -> uncertain
+    add_hold(conn, 100, 0.03, 0.55)           # weaker -> uncertain
     add_hold(conn, 200, 0.01, 0.1)           # normal resting finger -> nothing
     add_hold(conn, 300, 0.08, 0.7, peak=1.5) # too slow to be tremor -> nothing
     conn.commit()
@@ -50,8 +51,8 @@ def test_hold_classification(tmp_path):
 
 def test_nearby_moments_merge_and_upgrade(tmp_path):
     conn = make_db(tmp_path)
-    add_hold(conn, 10, 0.03, 0.4)
-    add_hold(conn, 20, 0.03, 0.4)            # same episode
+    add_hold(conn, 10, 0.03, 0.55)
+    add_hold(conn, 20, 0.03, 0.55)            # same episode
     add_hold(conn, 25, 0.09, 0.8)            # same episode, stronger: upgrades the flag
     conn.commit()
     flags.scan_moments(conn, now_ns=DAY0)
@@ -61,7 +62,7 @@ def test_nearby_moments_merge_and_upgrade(tmp_path):
 def test_daily_cap_applies_to_uncertain_only(tmp_path):
     conn = make_db(tmp_path)
     for i in range(flags.MAX_MOMENT_FLAGS_PER_DAY + 5):
-        add_hold(conn, 60 * i, 0.03, 0.4)
+        add_hold(conn, 60 * i, 0.03, 0.55)
     add_hold(conn, 60 * 100, 0.09, 0.8)
     conn.commit()
     flags.scan_moments(conn, now_ns=DAY0)
@@ -72,12 +73,12 @@ def test_daily_cap_applies_to_uncertain_only(tmp_path):
 def test_dismissed_flags_do_not_use_up_the_daily_cap(tmp_path):
     conn = make_db(tmp_path)
     for i in range(flags.MAX_MOMENT_FLAGS_PER_DAY):
-        add_hold(conn, 60 * i, 0.03, 0.4)
+        add_hold(conn, 60 * i, 0.03, 0.55)
     conn.commit()
     flags.scan_moments(conn, now_ns=DAY0)
     for (fid,) in conn.execute("SELECT id FROM flags").fetchall():
         flags.set_review(conn, fid, "not_tremor")
-    add_hold(conn, 60 * 50, 0.08, 0.4)       # later the same day: still gets flagged
+    add_hold(conn, 60 * 50, 0.08, 0.55)       # later the same day: still gets flagged
     conn.commit()
     flags.scan_moments(conn, now_ns=DAY0)
     assert len(levels(conn)) == flags.MAX_MOMENT_FLAGS_PER_DAY + 1
@@ -97,7 +98,7 @@ def test_test_moments_are_kept_out_of_learning(tmp_path):
     test_ids = [r[0] for r in conn.execute("SELECT id FROM flags")]
     assert test_ids
     for fid in test_ids:
-        flags.set_review(conn, fid, "test")
+        flags.set_review(conn, fid, "disregarded")
     without = flags.thresholds(conn, now_ns=DAY0 + 10**12)["move_uncertain_rms"]
     assert without < with_tests                            # tests no longer inflate your normal range
     assert M.training_data(conn)[0].shape[0] == 0          # and never become model labels
@@ -109,14 +110,14 @@ def test_test_moments_are_kept_out_of_learning(tmp_path):
 def test_dismissals_raise_the_bar(tmp_path):
     conn = make_db(tmp_path)
     for i in range(3):
-        add_hold(conn, 60 * i, 0.035, 0.4)
+        add_hold(conn, 60 * i, 0.035, 0.55)
     conn.commit()
     flags.scan_moments(conn, now_ns=DAY0)
     for (fid,) in conn.execute("SELECT id FROM flags").fetchall():
         flags.set_review(conn, fid, "not_tremor")
     assert flags.thresholds(conn, now_ns=DAY0)["hold_uncertain_rms"] > 0.035
 
-    add_hold(conn, 1000, 0.036, 0.4)         # same kind of moment: no longer flagged
+    add_hold(conn, 1000, 0.036, 0.55)         # same kind of moment: no longer flagged
     add_hold(conn, 2000, 0.09, 0.8)          # a strong one still is
     conn.commit()
     flags.scan_moments(conn, now_ns=DAY0)
@@ -188,13 +189,13 @@ def test_movement_tremor_needs_personal_history_then_flags_only_your_extremes(tm
 def test_notifications_include_uncertain_unless_turned_off(tmp_path):
     conn = make_db(tmp_path)
     add_hold(conn, 10, 0.09, 0.8)                  # likely
-    add_hold(conn, 100, 0.03, 0.4)                 # uncertain
+    add_hold(conn, 100, 0.03, 0.55)                 # uncertain
     conn.commit()
     flags.scan_moments(conn, now_ns=DAY0)
     assert sorted(n[2] for n in flags.take_notifications(conn)) == ["likely", "uncertain"]
 
     add_hold(conn, 200, 0.09, 0.8)
-    add_hold(conn, 300, 0.03, 0.4)
+    add_hold(conn, 300, 0.03, 0.55)
     conn.commit()
     flags.scan_moments(conn, now_ns=DAY0)
     assert [n[2] for n in flags.take_notifications(conn, include_uncertain=False)] == ["likely"]

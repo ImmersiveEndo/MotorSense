@@ -247,7 +247,10 @@ def build_tarball(onedir):
 # ---- all -------------------------------------------------------------------
 
 def selftest(exe):
-    result = subprocess.run([exe, "--selftest"], timeout=300)
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="MotorSense-selftest-", ignore_cleanup_errors=True) as data:
+        env = dict(os.environ, MOTORSENSE_DATA_DIR=data)
+        result = subprocess.run([exe, "--selftest"], timeout=300, env=env)
     return result.returncode == 0
 
 

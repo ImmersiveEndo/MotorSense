@@ -35,12 +35,13 @@ import time
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.signal import butter, detrend, find_peaks, savgol_filter, sosfiltfilt, welch
+from scipy.signal import butter, detrend, find_peaks, savgol_filter, sosfiltfilt
+from scipy.signal.windows import dpss
 
 import rawstore
 from schema import DEFAULT_DB, open_db
 
-EXTRACTOR_VERSION = 2   # 2: movements.path_speed
+EXTRACTOR_VERSION = 3   # 2: movements.path_speed. 3: rests: 1 Hz drift high-pass, multitaper spectrum, rhythm
 
 FS = 100.0                       # every stroke is resampled to this uniform rate (Hz)
 NOMINAL_COUNTS_PER_MM = 31.5     # 800 CPI; real mouse CPI is unknown to software
@@ -61,6 +62,10 @@ TREMOR_BAND_HZ = (4.0, 12.0)     # covers parkinsonian rest (4-6) and action/ess
 TREMOR_PEAK_SEARCH_HZ = (3.0, 15.0)
 TREMOR_TOTAL_HZ = (1.0, 20.0)
 MIN_TREMOR_MOVE_S = 0.4          # shorter movements give no meaningful tremor estimate
+DRIFT_HIGHPASS_HZ = 1.0          # slower motion during a rest is creep, not wobble
+SPECTRUM_HALF_BW_HZ = 1.0        # multitaper smoothing of rest spectra (+- Hz)
+MAX_TAPER_NW = 10.0              # caps the number of tapers (19) for very long rests
+PEAK_WINDOW_HZ = 1.0             # a tremor peak's power is counted within +- this of its top
 
 MOUSE_STROKE_GAP_NS = 50_000_000  # mice send nothing while still; a gap this long ends a stroke
 MOUSE_PAD_S = 0.1
@@ -82,6 +87,7 @@ _SOS_SEGMENT = butter(4, SEGMENT_LOWPASS_HZ, btype="low", fs=FS, output="sos")
 # tremor would be reported at about half its true size.
 TREMOR_FILTER_HZ = (3.0, 15.0)
 _SOS_TREMOR = butter(4, TREMOR_FILTER_HZ, btype="band", fs=FS, output="sos")
+_SOS_DRIFT = butter(2, DRIFT_HIGHPASS_HZ, btype="high", fs=FS, output="sos")
 
 FEATURE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS movements (
@@ -119,11 +125,12 @@ CREATE TABLE IF NOT EXISTS holds (
     start_wall_ns     INTEGER,
     duration_s        REAL,
     drift_mm_s        REAL,     -- slow creep of the resting finger
-    jitter_rms_mm     REAL,     -- all residual motion after removing drift
-    tremor_rms_mm     REAL,     -- 4-12 Hz component
+    jitter_rms_mm     REAL,     -- all motion above 1 Hz (after removing creep)
+    tremor_rms_mm     REAL,     -- 3-15 Hz component (a 4-12 Hz band with room at the edges)
     tremor_peak_hz    REAL,     -- dominant frequency in 3-15 Hz
-    tremor_band_ratio REAL,     -- 4-12 Hz power / 1-20 Hz power
-    app               TEXT
+    tremor_band_ratio REAL,     -- 4-12 Hz power / 1-20 Hz power (~0.42 for featureless noise)
+    app               TEXT,
+    tremor_rhythm     REAL      -- share of 1-20 Hz power in a peak above the background (0 = none)
 );
 CREATE TABLE IF NOT EXISTS clicks (
     id          INTEGER PRIMARY KEY,
@@ -264,11 +271,80 @@ def movement_features(k, a, b):
     }
 
 
+def rest_spectrum(xd, yd):
+    """Power spectrum of a rest's wobble (x and y summed): (frequencies, power).
+
+    Multitaper: several orthogonal tapers over the whole rest, averaged. That gives a steady
+    estimate even for a 1-second rest (Welch's method would have a single slice to average) and
+    the same frequency smoothing for every rest: +-SPECTRUM_HALF_BW_HZ once the rest is longer
+    than 1.5 s, slightly wider below. Zero-padded to a fine grid so the peak can be located
+    between grid points.
+    """
+    n = len(xd)
+    nw = min(max(1.5, SPECTRUM_HALF_BW_HZ * n / FS), MAX_TAPER_NW)
+    k = max(2, min(int(2 * nw) - 1, 2 * int(MAX_TAPER_NW) - 1))
+    tapers = _tapers(n, nw, k)
+    nfft = max(1024, 1 << (n - 1).bit_length())
+    f = np.fft.rfftfreq(nfft, 1.0 / FS)
+    p = np.zeros(len(f))
+    for sig in (xd, yd):
+        p += (np.abs(np.fft.rfft(tapers * sig, nfft, axis=1)) ** 2).mean(axis=0)
+    return f, p, nw * FS / n
+
+
+_TAPER_CACHE = {}
+
+
+def _tapers(n, nw, k):
+    key = (n, round(nw, 3), k)
+    if key not in _TAPER_CACHE:
+        if len(_TAPER_CACHE) > 64:
+            _TAPER_CACHE.clear()
+        _TAPER_CACHE[key] = dpss(n, nw, k)
+    return _TAPER_CACHE[key]
+
+
+def rhythm_measures(f, p, half_bw):
+    """Band share, peak frequency and rhythm from a rest_spectrum.
+
+    band ratio  power in 4-12 Hz / power in 1-20 Hz. Even, featureless noise already scores
+                ~0.42 (8 of the 19 Hz), so on its own it says "in the tremor range", not "rhythmic".
+    peak        frequency of the highest point in 3-15 Hz, refined between grid points.
+    rhythm      how much of the 1-20 Hz power sits in a peak *above* the surrounding level:
+                the power within the peak window minus what the background (median level
+                elsewhere) would put there. ~0 for noise, drift or random unsteadiness; close
+                to 1 for a steady oscillation. This is what tells tremor from mere wobble.
+    """
+    total_mask = (f >= TREMOR_TOTAL_HZ[0]) & (f <= TREMOR_TOTAL_HZ[1])
+    total = p[total_mask].sum()
+    if total <= 0:
+        return None, None, None
+    band = (f >= TREMOR_BAND_HZ[0]) & (f <= TREMOR_BAND_HZ[1])
+    idx = np.flatnonzero((f >= TREMOR_PEAK_SEARCH_HZ[0]) & (f <= TREMOR_PEAK_SEARCH_HZ[1]))
+    i = idx[np.argmax(p[idx])]
+    peak = f[i]
+    if 0 < i < len(p) - 1:
+        a, b, c = p[i - 1], p[i], p[i + 1]
+        denom = a - 2 * b + c
+        if denom < 0:
+            peak += 0.5 * (a - c) / denom * (f[1] - f[0])
+    win = max(PEAK_WINDOW_HZ, half_bw)
+    in_peak = total_mask & (np.abs(f - peak) <= win)
+    away = total_mask & (np.abs(f - peak) > 2 * win)
+    background = np.median(p[away]) if away.any() else 0.0
+    excess = max(0.0, float((p[in_peak] - background).sum()))
+    return float(p[band].sum() / total), float(peak), min(1.0, excess / total)
+
+
 def hold_features(k, a, b):
     x, y = k.x[a:b], k.y[a:b]
     n = b - a
     duration = n / FS
-    xd, yd = detrend(x), detrend(y)
+    # Wobble = what's left after removing slow creep. A straight-line fit takes out the offset and
+    # a steady creep; the 1 Hz high-pass then also takes out creep that curves or changes speed,
+    # which a line can't, so it isn't counted as jitter or leaked into the spectrum.
+    xd = _filtfilt(_SOS_DRIFT, detrend(x))
+    yd = _filtfilt(_SOS_DRIFT, detrend(y))
     jitter = float(np.sqrt(np.mean(xd ** 2 + yd ** 2)))
     # Filter the hold on its own samples: filtering the whole stroke would let
     # ringing from a fast movement just before/after leak into the hold.
@@ -281,18 +357,11 @@ def hold_features(k, a, b):
         "tremor_rms_mm": float(np.sqrt(np.mean(tremor ** 2))),
         "tremor_peak_hz": None,
         "tremor_band_ratio": None,
+        "tremor_rhythm": None,
     }
     if jitter > 0:
-        nper = min(n, 128)
-        f, px = welch(xd, FS, nperseg=nper)
-        _, py = welch(yd, FS, nperseg=nper)
-        p = px + py
-        total = p[(f >= TREMOR_TOTAL_HZ[0]) & (f <= TREMOR_TOTAL_HZ[1])].sum()
-        if total > 0:
-            band = (f >= TREMOR_BAND_HZ[0]) & (f <= TREMOR_BAND_HZ[1])
-            search = (f >= TREMOR_PEAK_SEARCH_HZ[0]) & (f <= TREMOR_PEAK_SEARCH_HZ[1])
-            out["tremor_band_ratio"] = float(p[band].sum() / total)
-            out["tremor_peak_hz"] = float(f[search][np.argmax(p[search])])
+        f, p, half_bw = rest_spectrum(xd, yd)
+        out["tremor_band_ratio"], out["tremor_peak_hz"], out["tremor_rhythm"] = rhythm_measures(f, p, half_bw)
     return out
 
 
@@ -513,9 +582,9 @@ def _insert_stroke_features(conn, sid, device_id, source, units, start_wall_ns, 
         t = stroke.t_ns + int(h.pop("start_s") * 1e9)
         conn.execute(
             "INSERT INTO holds (session_id, device_id, start_wall_ns, duration_s, drift_mm_s, jitter_rms_mm,"
-            " tremor_rms_mm, tremor_peak_hz, tremor_band_ratio, app) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " tremor_rms_mm, tremor_peak_hz, tremor_band_ratio, tremor_rhythm, app) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (sid, device_id, start_wall_ns + t, h["duration_s"], h["drift_mm_s"], h["jitter_rms_mm"],
-             h["tremor_rms_mm"], h["tremor_peak_hz"], h["tremor_band_ratio"], app_at(t)))
+             h["tremor_rms_mm"], h["tremor_peak_hz"], h["tremor_band_ratio"], h["tremor_rhythm"], app_at(t)))
     counts["movements"] += len(movements)
     counts["holds"] += len(holds)
 
@@ -694,6 +763,7 @@ def daily_summary(db_path=DEFAULT_DB):
             holds=("id", "size"),
             hold_tremor_mm=("tremor_rms_mm", "median"),
             hold_tremor_ratio=("tremor_band_ratio", "median"),
+            hold_rhythm=("tremor_rhythm", "median"),
             hold_peak_hz=("tremor_peak_hz", "median"),
         )
         parts.append(h)

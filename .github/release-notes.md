@@ -4,14 +4,21 @@ MotorSense learns how you normally use your mouse, touchpad and (optionally) key
 
 | System | Download |
 |---|---|
-| Windows (most PCs) | `MotorSense-Setup-0.5.1-x64.exe` |
-| Windows on ARM | `MotorSense-Setup-0.5.1-arm64.exe` |
+| Windows (most PCs) | `MotorSense-Setup-0.5.2-x64.exe` |
+| Windows on ARM | `MotorSense-Setup-0.5.2-arm64.exe` |
 | Windows, without installing | `MotorSense-portable-x64.exe` |
-| Mac with Apple Silicon (M1 and later) | `MotorSense-0.5.1-macos-arm64.dmg` |
-| Mac with Intel | `MotorSense-0.5.1-macos-x64.dmg` |
-| Linux | `MotorSense-0.5.1-linux-x64.tar.gz` (or `-arm64`), then run `./install.sh` |
+| Mac with Apple Silicon (M1 and later) | `MotorSense-0.5.2-macos-arm64.dmg` |
+| Mac with Intel | `MotorSense-0.5.2-macos-x64.dmg` |
+| Linux | `MotorSense-0.5.2-linux-x64.tar.gz` (or `-arm64`), then run `./install.sh` |
 
 The apps aren't signed with a paid certificate yet. First-time steps for each system are in the [README](https://github.com/ImmersiveEndo/MotorSense#download).
+
+## What's new in 0.5.2
+
+- **The window no longer stalls.** The analysis now runs in its own low-priority background process, so opening MotorSense or switching to it is instant even while an analysis is running (or the laptop is throttling on battery).
+- **"Disregard" replaces "Not sure" and "I was testing".** One button (shortcut D) hides the flag and keeps it, and the minutes around it, out of everything MotorSense learns from. It stays under "Recently reviewed" for 24 hours in case you change your mind. Earlier "not sure" and "testing" answers are converted automatically.
+- **Better at telling tremor from ordinary unsteadiness.** Rests are now measured with slow drift removed more thoroughly, a multitaper spectrum (steadier on short rests) and a new *rhythm* score: how much of the motion sits in one steady peak above the background. Rest flags now need a clear rhythm as well as a minimum size, and the trend "Steady rhythm in resting motion" replaces "Rhythmic share". The last 30 days are re-measured once after updating, in the background.
+- The personal tremor model uses the rhythm score too, and retrains from your answers.
 
 ## What's new in 0.5.1
 

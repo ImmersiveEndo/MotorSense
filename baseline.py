@@ -86,14 +86,18 @@ class Metric:
     context: str = "normal"   # which time it's measured in: everyday use ("normal") or games ("game")
 
 
+# From real touchpad rests (one person, 6 days: daily medians 0.31-0.35); spread kept cautious.
+GENERIC_RHYTHM_CENTER, GENERIC_RHYTHM_SCALE = 0.33, 0.03
 MID = "truncated == 0 and path_mm >= 10 and path_mm <= 60"   # comparable-size movements
 METRICS = [
     Metric("hold_tremor", "Resting tremor (typical)", "tremor", "holds", "tremor_rms_mm", "median",
            +1, 0.010, 0.004, 5, "mm"),
     Metric("hold_tremor_p90", "Resting tremor (strongest 10%)", "tremor", "holds", "tremor_rms_mm", "p90",
            +1, 0.025, 0.010, 10, "mm"),
-    Metric("hold_tremor_ratio", "Rhythmic share of resting motion", "tremor", "holds", "tremor_band_ratio",
-           "median", +1, 0.15, 0.05, 5, "", "tremor_band_ratio == tremor_band_ratio"),
+    # Share of resting motion that is one steady rhythm (features.rhythm_measures); replaced the plain
+    # 4-12 Hz share in 0.5.2, which even featureless noise puts at ~0.4.
+    Metric("hold_rhythm", "Steady rhythm in resting motion", "tremor", "holds", "tremor_rhythm",
+           "median", +1, GENERIC_RHYTHM_CENTER, GENERIC_RHYTHM_SCALE, 5, "", "tremor_rhythm == tremor_rhythm"),
     # Generic values from the first real touchpad data (one person, first day): real slow finger
     # movement carries far more 4-12 Hz content (~0.33 mm) than smooth synthetic movements.
     Metric("move_tremor", "Tremor during slow movements", "tremor", "movements", "tremor_rms_mm", "median",
@@ -183,7 +187,7 @@ def load_cells(conn, before_ns=None, archived=True):
     queries = {
         "movements": "SELECT device_id, start_wall_ns AS t, truncated, path_mm, mean_speed, path_speed, peak_speed,"
                      " duration_s, n_submovements, norm_jerk, tremor_rms_mm FROM movements",
-        "holds": "SELECT device_id, start_wall_ns AS t, tremor_rms_mm, tremor_band_ratio FROM holds",
+        "holds": "SELECT device_id, start_wall_ns AS t, tremor_rms_mm, tremor_rhythm FROM holds",
         "clicks": "SELECT device_id, wall_ns AS t, hold_ms FROM clicks",
         "keys": "SELECT k.device_id, s.start_wall_ns + k.t_ns AS t, k.hold_ms, k.flight_ms, k.is_modifier"
                 " FROM key_events k JOIN sessions s ON s.id = k.session_id",
