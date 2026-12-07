@@ -62,7 +62,8 @@ TEST_MARGIN_S = 120
 
 def test_windows(conn):
     """(start_ns, end_ns) left out of learning: around each flag you disregarded or the simulator
-    made, and just after each mouse sensitivity change."""
+    made, just after each mouse sensitivity change, and during movement check-ins."""
+    import checkin
     import scaling
     m = TEST_MARGIN_S * 10**9
     try:
@@ -71,7 +72,8 @@ def test_windows(conn):
             " AND start_wall_ns IS NOT NULL")]
     except Exception:
         out = []
-    return out + scaling.adaptation_windows(conn)     # and the minutes after a mouse sensitivity change
+    # and the minutes after a mouse sensitivity change, and movement check-ins (deliberate, not everyday)
+    return out + scaling.adaptation_windows(conn) + checkin.windows(conn)
 
 
 def in_test_window(t_ns, windows):

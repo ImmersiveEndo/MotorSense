@@ -4,14 +4,18 @@ MotorSense learns how you normally use your mouse, touchpad and (optionally) key
 
 | System | Download |
 |---|---|
-| Windows (most PCs) | `MotorSense-Setup-0.5.3-x64.exe` |
-| Windows on ARM | `MotorSense-Setup-0.5.3-arm64.exe` |
+| Windows (most PCs) | `MotorSense-Setup-0.5.4-x64.exe` |
+| Windows on ARM | `MotorSense-Setup-0.5.4-arm64.exe` |
 | Windows, without installing | `MotorSense-portable-x64.exe` |
-| Mac with Apple Silicon (M1 and later) | `MotorSense-0.5.3-macos-arm64.dmg` |
-| Mac with Intel | `MotorSense-0.5.3-macos-x64.dmg` |
-| Linux | `MotorSense-0.5.3-linux-x64.tar.gz` (or `-arm64`), then run `./install.sh` |
+| Mac with Apple Silicon (M1 and later) | `MotorSense-0.5.4-macos-arm64.dmg` |
+| Mac with Intel | `MotorSense-0.5.4-macos-x64.dmg` |
+| Linux | `MotorSense-0.5.4-linux-x64.tar.gz` (or `-arm64`), then run `./install.sh` |
 
 The apps aren't signed with a paid certificate yet. First-time steps for each system are in the [README](https://github.com/ImmersiveEndo/MotorSense#download).
+
+## What's new in 0.5.4
+
+- **Movement check-in** (Settings > Testing). A short task that's the same every time, so results can be compared from day to day: click 30 circles at your own pace, then (on a touchpad) rest one finger still for 20 seconds. You see movement time, throughput, accuracy, path efficiency, corrections and rest tremor next to your usual, with an optional label such as "left hand". **Export check-ins** saves them as a CSV with no names. Check-in minutes are left out of everyday learning.
 
 ## What's new in 0.5.3
 

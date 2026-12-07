@@ -14,6 +14,7 @@ All colours, fonts and sizes come from themes.py via the user's settings.
 import ctypes
 import json
 import logging
+import math
 import os
 import time
 import tkinter as tk
@@ -1547,8 +1548,13 @@ class Dashboard(tk.Toplevel):
 
         ttk.Separator(f).pack(fill="x", pady=(self.sp(14), self.sp(14)))
         ttk.Label(f, text="Testing", style="Section.TLabel").pack(anchor="w")
+        check_row = ttk.Frame(f, style="Card.TFrame")
+        check_row.pack(fill="x", pady=(self.sp(4), 0))
+        ttk.Button(check_row, text="Movement check-in...", command=self.checkin).pack(side="left")
+        ttk.Label(check_row, style="Muted.TLabel", text="A short, fixed clicking and resting task to compare "
+                  "from day to day").pack(side="left", padx=self.sp(12))
         test_row = ttk.Frame(f, style="Card.TFrame")
-        test_row.pack(fill="x", pady=(self.sp(4), 0))
+        test_row.pack(fill="x", pady=(self.sp(6), 0))
         ttk.Button(test_row, text="Test tremor detection...", command=self.test_detection).pack(side="left")
         ttk.Label(test_row, style="Muted.TLabel", text="Adds a simulated tremor to your own finger movement "
                   "and checks it's caught").pack(side="left", padx=self.sp(12))
@@ -1778,6 +1784,236 @@ class Dashboard(tk.Toplevel):
         tree.focus_set()
 
     # ---- tremor detection test (simulate.py) --------------------------------
+
+    def checkin(self):
+        """Movement check-in (checkin.py): 30 targets, then a 20 s rest hold on the touchpad, then the
+        results next to your usual. Everything happens in one window."""
+        import threading
+        import checkin as CK
+        import simulate as SIM
+        from schema import open_db
+        old = getattr(self, "_checkin_win", None)
+        if old is not None and old.winfo_exists():
+            old.lift()
+            old.focus_force()
+            return
+        C = self.C
+        win = self._checkin_win = tk.Toplevel(self)
+        win.title("Movement check-in")
+        win.configure(bg=C["card"])
+        win.transient(self)
+        win.resizable(False, False)
+        # The task is the same size on every screen where it fits (Fitts' measures only depend on
+        # distance / size, so shrinking it on a small screen keeps them comparable).
+        scale = min(self.dpi, (self.winfo_screenwidth() - 80) / 900, (self.winfo_screenheight() - 220) / 600)
+        cw, ch = int(900 * scale), int(600 * scale)
+        width = cw - self.sp(40)
+        body = ttk.Frame(win, style="Card.TFrame", padding=self.sp(20))
+        body.pack(fill="both", expand=True)
+        st = {"device": tk.StringVar(value="touchpad"), "label": tk.StringVar(), "trials": [], "path": [],
+              "started_ns": None, "result": {}}
+
+        def clear():
+            for w in body.winfo_children():
+                w.destroy()
+
+        def export():
+            from tkinter import filedialog
+            path = filedialog.asksaveasfilename(parent=win, title="Export check-ins", defaultextension=".csv",
+                                                initialfile=f"motorsense-checkins-{date.today():%Y-%m-%d}.csv",
+                                                filetypes=[("CSV", "*.csv")])
+            if not path:
+                return
+            conn = open_db(config.DB_PATH)
+            try:
+                n = CK.export_csv(conn, path)
+            finally:
+                conn.close()
+            messagebox.showinfo("Export check-ins", f"Saved {n} check-in{'s' * (n != 1)} to\n{path}\n\n"
+                                "It holds dates, labels and measures only: no names or other data.", parent=win)
+
+        def intro():
+            clear()
+            conn = open_db(config.DB_PATH)
+            try:
+                done = conn.execute("SELECT COUNT(*) FROM checkins").fetchone()[0]
+            finally:
+                conn.close()
+            ttk.Label(body, text="Movement check-in", style="Head.TLabel").pack(anchor="w")
+            ttk.Label(body, style="Muted.TLabel", justify="left", wraplength=width, text=(
+                f"About a minute and a half. The same short task every time, so results can be compared "
+                f"from day to day.\n\n"
+                f"1.  Click {CK.TARGETS - 1} circles, one at a time, as quickly and accurately as you comfortably "
+                f"can. The first circle just starts it.\n"
+                f"2.  Touchpad only: rest one finger still on the touchpad for {CK.REST_S} seconds.\n\n"
+                f"It's not a diagnosis and there's no score to beat: results move a little from day to day.")
+            ).pack(anchor="w", pady=(self.sp(6), self.sp(12)))
+            row = ttk.Frame(body, style="Card.TFrame")
+            row.pack(anchor="w", pady=self.sp(4))
+            ttk.Label(row, text="Using").pack(side="left")
+            for value, text in (("touchpad", "Touchpad"), ("mouse", "Mouse")):
+                ttk.Radiobutton(row, text=text, value=value, variable=st["device"]).pack(side="left",
+                                                                                          padx=(self.sp(10), 0))
+            row = ttk.Frame(body, style="Card.TFrame")
+            row.pack(anchor="w", pady=self.sp(4))
+            ttk.Label(row, text="Label (optional)").pack(side="left")
+            entry = ttk.Entry(row, textvariable=st["label"], width=28, font=self.f(10))
+            entry.pack(side="left", padx=self.sp(10))
+            ttk.Label(row, style="Small.TLabel", text="e.g. left hand, tired, after coffee").pack(side="left")
+            bottom = ttk.Frame(body, style="Card.TFrame")
+            bottom.pack(fill="x", pady=(self.sp(16), 0))
+            ttk.Button(bottom, text="Start", style="Accent.TButton", command=clicking).pack(side="left")
+            ttk.Label(bottom, style="Small.TLabel",
+                      text=f"{done} check-in{'s' * (done != 1)} so far").pack(side="left", padx=self.sp(12))
+            ttk.Button(bottom, text="Close", command=win.destroy).pack(side="right")
+            ttk.Button(bottom, text="Export check-ins...", command=export).pack(side="right", padx=self.sp(8))
+
+        def clicking():
+            if self.app.paused and st["device"].get() == "touchpad":
+                messagebox.showinfo("Movement check-in", "Recording is paused, so the rest hold can't be "
+                                    "measured. Resume it first (tray menu or Settings).", parent=win)
+                return
+            clear()
+            st["trials"], st["path"] = [], []
+            hint = ttk.Label(body, style="Muted.TLabel", text="Click the circle to start.")
+            hint.pack(anchor="w", pady=(0, self.sp(8)))
+            canvas = tk.Canvas(body, width=cw, height=ch, bg=C["canvas"], highlightthickness=1,
+                               highlightbackground=C["border"], cursor="arrow")
+            canvas.pack()
+            seq = CK.targets(cw, ch, scale)
+            st["seq"], st["i"] = seq, 0
+            st["last"] = (time.perf_counter(), None)
+
+            def draw():
+                canvas.delete("all")
+                x, y, r = seq[st["i"]]
+                canvas.create_oval(x - r, y - r, x + r, y + r, fill=C["accent"], outline="")
+
+            def motion(e):
+                st["path"].append((time.perf_counter(), e.x, e.y))
+
+            def click(e):
+                now = time.perf_counter()
+                i = st["i"]
+                t0, start = st["last"]
+                if i == 0:
+                    if math.hypot(e.x - seq[0][0], e.y - seq[0][1]) > seq[0][2]:
+                        return                       # the start circle must actually be clicked
+                    st["started_ns"] = time.time_ns()
+                st["trials"].append({"start": start or (e.x, e.y), "target": seq[i], "click": (e.x, e.y),
+                                     "mt": now - t0, "path": st["path"]})
+                st["path"], st["last"], st["i"] = [], (now, (e.x, e.y)), i + 1
+                if st["i"] >= len(seq):
+                    finish_clicking()
+                    return
+                hint.configure(text=f"{st['i'] - 1} of {CK.TARGETS - 1}" if st["i"] > 1 else
+                               f"0 of {CK.TARGETS - 1}")
+                draw()
+
+            canvas.bind("<Motion>", motion)
+            canvas.bind("<ButtonPress-1>", click)
+            win.bind("<Escape>", lambda e: intro())
+            draw()
+
+        def finish_clicking():
+            win.unbind("<Escape>")
+            st["result"] = CK.click_measures(st["trials"])
+            if st["device"].get() == "touchpad":
+                rest()
+            else:
+                save_and_show()
+
+        def rest():
+            clear()
+            ttk.Label(body, text="Rest hold", style="Head.TLabel").pack(anchor="w")
+            ttk.Label(body, style="Muted.TLabel", justify="left", wraplength=width, text=(
+                f"Rest your hand comfortably and keep one finger still on the touchpad for {CK.REST_S} seconds. "
+                f"Don't press or click.")).pack(anchor="w", pady=(self.sp(6), self.sp(12)))
+            row = ttk.Frame(body, style="Card.TFrame")
+            row.pack(fill="x")
+            go = ttk.Button(row, text="Start (finger on the touchpad first)", style="Accent.TButton")
+            go.pack(side="left")
+            status = ttk.Label(row, style="Muted.TLabel")
+            status.pack(side="left", padx=self.sp(12))
+            skip = ttk.Button(row, text="Skip", command=save_and_show)
+            skip.pack(side="right")
+
+            def analyse(start_ns, end_ns):
+                conn, out = None, {}
+                try:
+                    conn = open_db(config.DB_PATH)
+                    out = CK.rest_measures(SIM.record(conn, start_ns, end_ns))
+                except Exception:
+                    logging.getLogger(__name__).exception("Check-in rest hold failed")
+                finally:
+                    if conn is not None:
+                        conn.close()
+                self.app.ui_queue.put(("call", lambda: win.winfo_exists() and rest_done(out)))
+
+            def rest_done(out):
+                if not out:
+                    status.configure(text="No still finger was found. Try again, or skip.")
+                    go.configure(state="normal")
+                    skip.configure(state="normal")
+                    return
+                st["result"].update(out)
+                save_and_show()
+
+            def countdown(left, start_ns):
+                if not win.winfo_exists():
+                    return
+                if left > 0:
+                    status.configure(text=f"Keep still... {left}")
+                    win.after(1000, countdown, left - 1, start_ns)
+                    return
+                status.configure(text="Checking...")
+                end_ns = time.time_ns()
+                win.after(1200, lambda: threading.Thread(target=analyse, args=(start_ns, end_ns),
+                                                         name="checkin-rest", daemon=True).start())
+
+            def start():
+                go.configure(state="disabled")
+                skip.configure(state="disabled")
+                countdown(CK.REST_S, time.time_ns())
+            go.configure(command=start)
+
+        def save_and_show():
+            device = st["device"].get()
+            conn = open_db(config.DB_PATH)
+            try:
+                cid = CK.save(conn, st["started_ns"] or time.time_ns(), time.time_ns(), st["label"].get(),
+                              device, st["result"])
+                usual = CK.usual(conn, cid, device)
+            finally:
+                conn.close()
+            clear()
+            ttk.Label(body, text="Your check-in", style="Head.TLabel").pack(anchor="w")
+            cols = ("measure", "now", "usual", "change")
+            tree = ttk.Treeview(body, columns=cols, show="headings", selectmode="none", height=len(CK.MEASURES))
+            for col, text, w in (("measure", "Measure", 220), ("now", "This time", 120),
+                                 ("usual", "Your usual", 120), ("change", "", 240)):
+                tree.heading(col, text=text, anchor="w")
+                tree.column(col, width=self.sp(w), anchor="w")
+            res = st["result"]
+            for col, label, unit, fmt, _better in CK.MEASURES:
+                v, u = res.get(col), usual.get(col)
+                show = (lambda x: "-" if x is None else fmt.format(x) + (f" {unit}" if unit else ""))
+                tree.insert("", "end", values=(label, show(v), show(u), CK.compare(v, u, col)))
+            tree.pack(fill="x", pady=(self.sp(8), self.sp(8)))
+            n = usual.get("n", 0)
+            note = ("This is your first check-in on this device, so there's nothing to compare yet."
+                    if n == 0 else
+                    f"\"Your usual\" is the middle value of your last {n} check-in{'s' * (n != 1)} on this device"
+                    + (" (it settles after about five)." if n < 5 else ".")
+                    + " Changes of 10-15% from day to day are normal.")
+            ttk.Label(body, style="Muted.TLabel", justify="left", wraplength=width, text=note).pack(anchor="w")
+            bottom = ttk.Frame(body, style="Card.TFrame")
+            bottom.pack(fill="x", pady=(self.sp(16), 0))
+            ttk.Button(bottom, text="Done", style="Accent.TButton", command=win.destroy).pack(side="right")
+            ttk.Button(bottom, text="Export check-ins...", command=export).pack(side="right", padx=self.sp(8))
+            ttk.Button(bottom, text="Another check-in", command=intro).pack(side="left")
+
+        intro()
 
     def test_detection(self):
         import threading
