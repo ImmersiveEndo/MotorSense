@@ -388,6 +388,34 @@ class Dashboard(tk.Toplevel):
         return tk.Canvas(parent, bg=self.C["canvas"], highlightthickness=1, highlightbackground=self.C["grid"],
                          **kw)
 
+    def _scroll_page(self, page):
+        """A frame inside page that scrolls vertically when it's taller than the window."""
+        canvas = tk.Canvas(page, bg=self.C["card"], highlightthickness=0, bd=0)
+        bar = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas, style="Card.TFrame")
+        item = canvas.create_window(0, 0, window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=bar.set)
+
+        def layout(_=None):
+            canvas.itemconfigure(item, width=canvas.winfo_width())
+            canvas.configure(scrollregion=(0, 0, canvas.winfo_width(), inner.winfo_reqheight()))
+            if inner.winfo_reqheight() > canvas.winfo_height() + 2:
+                if not bar.winfo_ismapped():
+                    bar.pack(side="right", fill="y", before=canvas)
+            elif bar.winfo_ismapped():
+                bar.pack_forget()
+                canvas.yview_moveto(0)
+
+        canvas.bind("<Configure>", layout)
+        inner.bind("<Configure>", layout)
+
+        def wheel(e):
+            if bar.winfo_ismapped() and str(self.nb.select()) == str(page):
+                canvas.yview_scroll(int(-e.delta / 120) * 3, "units")
+        self.bind("<MouseWheel>", wheel, add="+")
+        canvas.pack(side="left", fill="both", expand=True)
+        return inner
+
     def _wrap_label(self, parent, **kw):
         label = ttk.Label(parent, justify="left", **kw)
         self._wrapping.append(label)
@@ -1487,7 +1515,7 @@ class Dashboard(tk.Toplevel):
     # ---- Settings --------------------------------------------------------
 
     def _build_settings(self):
-        f = self.tabs["settings"]
+        f = self._scroll_page(self.tabs["settings"])
         ttk.Label(f, text="Appearance", style="Section.TLabel").pack(anchor="w")
         look = ttk.Frame(f, style="Card.TFrame")
         look.pack(anchor="w", pady=(self.sp(4), self.sp(10)))
@@ -1539,6 +1567,15 @@ class Dashboard(tk.Toplevel):
         ttk.Checkbutton(f, text="...including 'uncertain' moments (untick to be notified about 'likely' ones only)",
                         variable=self.var_notify_uncertain, command=self._set_notify).pack(
             anchor="w", pady=self.sp(2), padx=(self.sp(24), 0))
+        cap_row = ttk.Frame(f, style="Card.TFrame")
+        cap_row.pack(anchor="w", pady=self.sp(2), padx=(self.sp(24), 0))
+        ttk.Label(cap_row, text="At most").pack(side="left")
+        self.flag_cap = ttk.Spinbox(cap_row, from_=0, to=200, width=5, command=self._set_flag_cap, font=self.f(10))
+        self.flag_cap.pack(side="left", padx=self.sp(6))
+        self.flag_cap.bind("<FocusOut>", lambda e: self._set_flag_cap())
+        self.flag_cap.bind("<Return>", lambda e: self._set_flag_cap())
+        ttk.Label(cap_row, text="'uncertain' tremor flags a day ('likely' ones are always added; 0 = likely only)").pack(
+            side="left")
         self.var_keys = tk.BooleanVar()
         ttk.Checkbutton(f, text="Measure typing rhythm (key hold times only, never which keys you press)",
                         variable=self.var_keys,
@@ -1552,6 +1589,22 @@ class Dashboard(tk.Toplevel):
         self.retention.pack(side="left", padx=self.sp(6))
         self.retention.bind("<FocusOut>", lambda e: self._set_retention())
         ttk.Label(row, text="days (daily summaries, flags and their replays are kept)").pack(side="left")
+
+        ttk.Separator(f).pack(fill="x", pady=(self.sp(14), self.sp(10)))
+        ttk.Label(f, text="Mouse sensitivity", style="Section.TLabel").pack(anchor="w")
+        mouse_row = ttk.Frame(f, style="Card.TFrame")
+        mouse_row.pack(anchor="w", pady=(self.sp(4), 0))
+        self.mouse_pick = ttk.Combobox(mouse_row, state="readonly", width=30, font=self.f(10))
+        self.mouse_pick.pack(side="left")
+        self.mouse_pick.bind("<<ComboboxSelected>>", lambda e: self._refresh_mouse_note())
+        ttk.Label(mouse_row, text="New DPI (optional)").pack(side="left", padx=(self.sp(12), self.sp(6)))
+        self.mouse_dpi = ttk.Entry(mouse_row, width=7, font=self.f(10))
+        self.mouse_dpi.pack(side="left")
+        ttk.Button(mouse_row, text="I changed its DPI just now", command=self._record_dpi_change).pack(
+            side="left", padx=self.sp(8))
+        self.mouse_note = self._wrap_label(f, style="Small.TLabel", text="")
+        self.mouse_note.pack(anchor="w", fill="x", pady=(self.sp(4), 0))
+        self._mice = []
 
         buttons = ttk.Frame(f, style="Card.TFrame")
         buttons.pack(anchor="w", pady=self.sp(12))
@@ -1572,7 +1625,7 @@ class Dashboard(tk.Toplevel):
         disclaimer = self._wrap_label(f, text=DISCLAIMER, style="Small.TLabel")
         disclaimer.pack(side="bottom", anchor="w", fill="x")
         f.bind("<Configure>", lambda e: [w.configure(wraplength=max(200, e.width - self.sp(60)))
-                                         for w in (info, disclaimer)])
+                                         for w in (info, disclaimer, self.mouse_note)])
 
     def _refresh_settings(self):
         s = self.app.settings
@@ -1593,6 +1646,8 @@ class Dashboard(tk.Toplevel):
         self.var_notify_uncertain.set(bool(s.get("notify_uncertain", True)))
         self.var_keys.set(bool(s.get("keystroke_timing")))
         self.retention.set(s.get("raw_retention_days", 30))
+        self.flag_cap.set(s.get("max_flags_per_day", 12))
+        self._refresh_mice()
         self.pause_btn.configure(text="Resume recording" if self.app.paused else "Pause recording")
         n = len(shortcuts.changed(self.keys))
         self.keys_summary.configure(text=f"{n} shortcut{'s' if n != 1 else ''} changed from the defaults" if n
@@ -1904,6 +1959,85 @@ class Dashboard(tk.Toplevel):
         self.app.settings["notifications"] = self.var_notify.get()
         self.app.settings["notify_uncertain"] = self.var_notify_uncertain.get()
         config.save_settings(self.app.settings)
+
+    def _set_flag_cap(self):
+        try:
+            n = max(0, min(200, int(self.flag_cap.get())))
+        except ValueError:
+            n = self.app.settings.get("max_flags_per_day", 12)
+        self.app.settings["max_flags_per_day"] = n
+        config.save_settings(self.app.settings)
+        self.flag_cap.set(n)
+
+    def _refresh_mice(self):
+        rows = self._query("SELECT d.id, d.name, d.info_json, MAX(m.start_wall_ns) FROM devices d JOIN movements m"
+                           " ON m.device_id = d.id WHERE m.units = 'mm_nominal' GROUP BY d.id"
+                           " ORDER BY MAX(m.start_wall_ns) DESC", default=[]) or []
+        self._mice = [(dev, f"{device_label(name, json.loads(info or '{}'))}, used "
+                            f"{datetime.fromtimestamp(t / 1e9):%d %b}") for dev, name, info, t in rows]
+        current = self.mouse_pick.current()
+        self.mouse_pick.configure(values=[label for _, label in self._mice])
+        if self._mice:
+            self.mouse_pick.current(current if 0 <= current < len(self._mice) else 0)
+        else:
+            self.mouse_pick.set("No mouse recorded yet")
+        self._refresh_mouse_note()
+
+    def _refresh_mouse_note(self):
+        import scaling
+        text = ("MotorSense can't read a mouse's DPI, so tell it here when you change it (on the mouse or in its "
+                "software). The minutes while you get used to it are left out, and tremor-while-moving flags for "
+                "that mouse wait for fresh history. Windows' own pointer speed is tracked automatically.")
+        conn = self._db()
+        if conn is not None:
+            try:
+                i = self.mouse_pick.current()
+                if self._mice and i >= 0:
+                    last = scaling.last_dpi(conn, self._mice[i][0])
+                    t = scaling.last_change_ns(conn, self._mice[i][0])
+                    if last:
+                        text += f"\nLast recorded for this mouse: {last[0]} DPI on {datetime.fromtimestamp(last[1] / 1e9):%d %b %Y}."
+                    elif t:
+                        text += f"\nLast sensitivity change: {datetime.fromtimestamp(t / 1e9):%d %b %Y, %H:%M}."
+                row = conn.execute("SELECT speed, accel FROM sensitivity_changes WHERE kind='pointer'"
+                                   " ORDER BY t_ns DESC, id DESC LIMIT 1").fetchone()
+                if row:
+                    text += (f"\nWindows pointer speed: {row[0]} of 20, Enhance pointer precision "
+                             f"{'on' if row[1] else 'off'}.")
+            except db.Error:
+                pass
+            finally:
+                conn.close()
+        self.mouse_note.configure(text=text)
+
+    def _record_dpi_change(self):
+        import scaling
+        from schema import open_db
+        i = self.mouse_pick.current()
+        if not self._mice or i < 0:
+            messagebox.showinfo(config.APP_NAME, "No mouse has been recorded yet.", parent=self)
+            return
+        raw = self.mouse_dpi.get().strip()
+        dpi = None
+        if raw:
+            try:
+                dpi = int(raw)
+                if not 50 <= dpi <= 50000:
+                    raise ValueError
+            except ValueError:
+                messagebox.showerror(config.APP_NAME, "The DPI should be a whole number, like 800 or 1600 "
+                                     "(or leave it empty).", parent=self)
+                return
+        conn = open_db(config.DB_PATH)
+        try:
+            scaling.record_dpi_change(conn, self._mice[i][0], dpi)
+        finally:
+            conn.close()
+        self.app._baseline_stale = True
+        self.mouse_dpi.delete(0, "end")
+        self._refresh_mouse_note()
+        messagebox.showinfo(config.APP_NAME, "Noted. The next few minutes are left out while you get used to the "
+                            "new sensitivity.", parent=self)
 
     def _set_retention(self):
         try:

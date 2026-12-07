@@ -67,8 +67,10 @@ whose pages are listed down the left:
 - **Settings**: appearance (light / dark / high-contrast themes, or match
   the system; three text sizes with bigger click targets; readable and
   dyslexia-friendly fonts; replays that don't autoplay), start at sign-in,
-  notifications, typing rhythm, raw-data retention, delete all data, and
-  **Test tremor detection** (below).
+  notifications and how many "uncertain" tremor flags a day you want at most,
+  typing rhythm, raw-data retention, **Mouse sensitivity** (tell MotorSense
+  when you change a mouse's DPI), delete all data, and **Test tremor
+  detection** (below).
 
 On Windows, notifications are real Windows notifications: they stay in the
 notification centre (Win+N), and clicking one opens the right tab. On macOS and
@@ -205,7 +207,7 @@ automatically.
 | Flags | `flags.py`, `model.py` | "Likely" / "uncertain" tremor moments with replay clips, trend flags, review feedback, and a personal logistic-regression model trained on your answers |
 | Testing | `simulate.py` | Simulated tremor added to a recording of your own finger, run through the real detector (Settings > Test tremor detection) |
 | Report | `report.py` | Self-contained printable HTML summary for a clinician |
-| App | `app.py`, `analysis_worker.py`, `dashboard.py`, `notifier.py`, `themes.py`, `config.py`, `system.py`, `shortcuts.py`, `icon.py` | Tray app, scheduled analysis (in its own low-priority process, so it never stalls the window), notifications, dashboard and themes, OS differences (recorder, single instance, open files, dark mode, start at login) |
+| App | `app.py`, `analysis_worker.py`, `scaling.py`, `dashboard.py`, `notifier.py`, `themes.py`, `config.py`, `system.py`, `shortcuts.py`, `icon.py` | Tray app, scheduled analysis (in its own low-priority process, so it never stalls the window), notifications, dashboard and themes, OS differences (recorder, single instance, open files, dark mode, start at login) |
 | Packaging | `build.py`, `installer.iss`, `requirements-app.txt`, `.github/workflows/build.yml` | Clean-environment PyInstaller build: Windows installer (Inno Setup) and portable exe, macOS `.dmg`, Linux `.tar.gz`; CI builds every platform natively and publishes releases |
 
 Debug tools: `python capture.py` (record only), `python dbstats.py` (data
@@ -259,7 +261,12 @@ mouse-capturing games automatically on macOS; Flatpak / .deb packages.
 - In simulation, about 7% of users with no real change get one false "notice"
   per year (measured with the 10 movement features; typing adds two more).
 - Mouse distances assume 800 CPI (software can't read a mouse's CPI). Each
-  device is only ever compared with itself.
+  device is only ever compared with itself. Windows' pointer speed is read
+  and corrected for automatically; a DPI change on the mouse can't be detected
+  reliably from the data, so it's recorded by you (Settings > Mouse
+  sensitivity). After you adapt, movement measures counted against the screen
+  return to normal, so nothing is rescaled; the adjustment minutes are left out
+  and tremor-while-moving flags wait for fresh history at the new setting.
 - The ARM64 Windows build and the macOS and Linux builds are built and
   self-tested by CI but haven't yet been run by real users on those machines.
 

@@ -6,7 +6,7 @@ import os
 import sys
 
 APP_NAME = "MotorSense"
-APP_VERSION = "0.5.2"
+APP_VERSION = "0.5.3"
 
 FROZEN = getattr(sys, "frozen", False)          # True when running as the PyInstaller .exe
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +41,7 @@ DEFAULT_SETTINGS = {
     "first_run_done": False,
     "notifications": True,
     "notify_uncertain": True,   # also notify for 'uncertain' tremor moments, not just 'likely' ones
+    "max_flags_per_day": 12,    # 'uncertain' tremor flags a day at most ('likely' ones are always added)
     "raw_retention_days": 30,   # raw input is deleted after this (measurements: see maintenance.py)
     # Appearance (see themes.py)
     "theme": "system",          # system | light | dark | high_contrast

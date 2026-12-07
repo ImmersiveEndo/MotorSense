@@ -193,10 +193,12 @@ def load_cells(conn, before_ns=None, archived=True):
                 " FROM key_events k JOIN sessions s ON s.id = k.session_id",
     }
     import context
+    import scaling
     try:
         timeline = context.Timeline(conn)
     except Exception:
         timeline = None
+    mice = scaling.mouse_ids(conn)
     frames = {}
     for table, sql in queries.items():
         try:
@@ -207,6 +209,7 @@ def load_cells(conn, before_ns=None, archived=True):
             df = df[df["t"] < before_ns].reset_index(drop=True)
         if len(df) and table in ("movements", "holds"):
             df = _drop_tests(conn, df)
+            df = scaling.apply(conn, df, mice)     # mouse reach in screen units (Windows pointer speed)
         if len(df):
             # Everyday metrics use everyday time only; game metrics use game time only.
             df["context"] = timeline.kind_at(df["t"].to_numpy()) if timeline is not None else "normal"

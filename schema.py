@@ -62,6 +62,8 @@ def open_db(path):
     rawstore.ensure_schema(conn)
     import maintenance
     maintenance.ensure_archive(conn)
+    import scaling
+    scaling.ensure_schema(conn)
     row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
     if row is None:
         conn.execute("INSERT INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))

@@ -44,7 +44,7 @@ MOVE_MAX_MEAN_SPEED = 60.0      # only slow movements (fast ones leak into the b
 MOVE_MIN_HISTORY = 300          # slow movements needed before any tremor-while-moving flag
 MOVE_HISTORY_DAYS = 30
 MOVE_PERSONAL_PERCENTILE = 99.5
-MAX_MOMENT_FLAGS_PER_DAY = 12   # beyond this only 'likely' flags are added
+MAX_MOMENT_FLAGS_PER_DAY = 12   # default for Settings > "At most N uncertain flags a day"; 'likely' always added
 MERGE_WINDOW_S = 30             # one flag per device per 30 s
 CLIP_PAD_S = 1.5
 FEEDBACK_MIN = 3                # dismissals needed before thresholds adapt
@@ -61,14 +61,17 @@ TEST_MARGIN_S = 120
 
 
 def test_windows(conn):
-    """(start_ns, end_ns) around each flag you disregarded or the simulator made."""
+    """(start_ns, end_ns) left out of learning: around each flag you disregarded or the simulator
+    made, and just after each mouse sensitivity change."""
+    import scaling
     m = TEST_MARGIN_S * 10**9
     try:
-        return [(a - m, b + m) for a, b in conn.execute(
+        out = [(a - m, b + m) for a, b in conn.execute(
             "SELECT start_wall_ns, end_wall_ns FROM flags WHERE review IN ('disregarded', 'test')"
             " AND start_wall_ns IS NOT NULL")]
     except Exception:
-        return []
+        out = []
+    return out + scaling.adaptation_windows(conn)     # and the minutes after a mouse sensitivity change
 
 
 def in_test_window(t_ns, windows):
@@ -142,21 +145,39 @@ def thresholds(conn, now_ns=None, hold_feedback=True, timeline=None):
     the bar for every kind (including slow rest tremor you do want to see).
     """
     now_ns = now_ns or time.time_ns()
-    th = {"hold_uncertain_rms": HOLD_UNCERTAIN_RMS, "hold_likely_rms": HOLD_LIKELY_RMS,
-          "move_uncertain_rms": personal_move_threshold(conn, now_ns, timeline)}
+    th = {"hold_uncertain_rms": HOLD_UNCERTAIN_RMS, "hold_likely_rms": HOLD_LIKELY_RMS}
     since = now_ns - FEEDBACK_DAYS * 86400 * 10**9
-    kinds = (("hold_tremor", "hold_uncertain_rms"),) if hold_feedback else ()
-    for kind, key in kinds + (("movement_tremor", "move_uncertain_rms"),):
-        rows = conn.execute("SELECT details_json FROM flags WHERE kind=? AND review='not_tremor'"
-                            " AND level='uncertain' AND created_wall_ns >= ?", (kind, since)).fetchall()
-        rms = [json.loads(r[0])["tremor_rms_mm"] for r in rows]
+
+    def dismissed(kind, device_id=None):
+        rows = conn.execute("SELECT details_json FROM flags WHERE kind=? AND review='not_tremor' AND level='uncertain'"
+                            " AND created_wall_ns >= ?" + (" AND device_id IS ?" if kind == "movement_tremor" else ""),
+                            (kind, since) + ((device_id,) if kind == "movement_tremor" else ())).fetchall()
+        return [json.loads(r[0])["tremor_rms_mm"] for r in rows]
+
+    if hold_feedback:
+        rms = dismissed("hold_tremor")
         if len(rms) >= FEEDBACK_MIN:
-            raised = max(th[key], 1.1 * float(np.median(rms)))
-            th[key] = min(HOLD_LIKELY_RMS, raised) if kind == "hold_tremor" else raised
+            th["hold_uncertain_rms"] = min(HOLD_LIKELY_RMS, max(HOLD_UNCERTAIN_RMS, 1.1 * float(np.median(rms))))
+    # Tremor while moving: one threshold per device (a mouse in counts and a touchpad in mm aren't
+    # comparable), each from that device's own history.
+    try:
+        devices = [r[0] for r in conn.execute("SELECT device_id FROM movements GROUP BY device_id"
+                                              " ORDER BY MAX(start_wall_ns) DESC")]
+    except Exception:
+        devices = []
+    th["move_by_device"] = {}
+    for dev in devices:
+        value = personal_move_threshold(conn, now_ns, timeline, device_id=dev)
+        rms = dismissed("movement_tremor", dev)
+        if len(rms) >= FEEDBACK_MIN:
+            value = max(value, 1.1 * float(np.median(rms)))
+        th["move_by_device"][dev] = value
+    # The most recently used device's, for callers that want one number (tests, the simulator).
+    th["move_uncertain_rms"] = th["move_by_device"][devices[0]] if devices else math.inf
     return th
 
 
-def personal_move_threshold(conn, now_ns, timeline=None):
+def personal_move_threshold(conn, now_ns, timeline=None, device_id=None):
     """Tremor-while-moving threshold, from your own recent slow movements.
 
     Real finger movement always carries some 4-12 Hz content (small corrections as you
@@ -164,13 +185,21 @@ def personal_move_threshold(conn, now_ns, timeline=None):
     data, ordinary slow movements had a median of ~0.33 mm. So a fixed threshold flags
     normal movement. Instead: no flags until there's enough of your own history, then only
     movements in your top 0.5%, and never below the absolute floor.
+
+    With device_id: only that device's movements since its sensitivity last changed (a new mouse
+    DPI or Windows pointer speed), so after a change the flags wait for fresh history.
     """
+    import scaling
     since = now_ns - MOVE_HISTORY_DAYS * 86400 * 10**9
+    if device_id is not None:
+        since = max(since, scaling.last_change_ns(conn, device_id))
     tests = test_windows(conn)
     try:
         rows = [r for r in conn.execute(
             "SELECT tremor_rms_mm, start_wall_ns FROM movements WHERE truncated=0 AND tremor_rms_mm IS NOT NULL"
-            " AND COALESCE(path_speed, mean_speed) < ? AND start_wall_ns >= ?", (MOVE_MAX_MEAN_SPEED, since))
+            " AND COALESCE(path_speed, mean_speed) < ? AND start_wall_ns >= ?"
+            + (" AND device_id IS ?" if device_id is not None else ""),
+            (MOVE_MAX_MEAN_SPEED, since) + ((device_id,) if device_id is not None else ()))
             if not in_test_window(r[1], tests)]
         everyday = _everyday(timeline if timeline is not None else _timeline(conn),
                              np.array([r[1] for r in rows], dtype=np.int64)) if rows else []
@@ -222,7 +251,8 @@ def classify_movement(m, th):
     speed = m["path_speed"] if m["path_speed"] is not None else m["mean_speed"]
     if rms is None or m["truncated"] or speed >= MOVE_MAX_MEAN_SPEED:
         return None
-    return "uncertain" if rms >= th["move_uncertain_rms"] else None
+    limit = th.get("move_by_device", {}).get(m["device_id"], th.get("move_uncertain_rms", math.inf))
+    return "uncertain" if rms >= limit else None
 
 
 # --------------------------------------------------------------------------
@@ -293,7 +323,7 @@ def _day_of(wall_ns):
     return datetime.fromtimestamp(wall_ns / 1e9).date().isoformat()
 
 
-def _add_moment(conn, kind, level, row, score, details, now_ns, per_day):
+def _add_moment(conn, kind, level, row, score, details, now_ns, per_day, max_per_day=MAX_MOMENT_FLAGS_PER_DAY):
     start, end = row["start_wall_ns"], row["start_wall_ns"] + int(row["duration_s"] * 1e9)
     near = conn.execute(
         "SELECT id, level FROM flags WHERE kind IN ('hold_tremor','movement_tremor') AND device_id IS ?"
@@ -306,7 +336,7 @@ def _add_moment(conn, kind, level, row, score, details, now_ns, per_day):
             return near[0]
         return None
     day = _day_of(start)
-    if level == "uncertain" and per_day.get(day, 0) >= MAX_MOMENT_FLAGS_PER_DAY:
+    if level == "uncertain" and per_day.get(day, 0) >= max_per_day:
         return None
     clip = build_clip(conn, row["session_id"], row["device_id"], start, end)
     cur = conn.execute(
@@ -318,8 +348,10 @@ def _add_moment(conn, kind, level, row, score, details, now_ns, per_day):
     return cur.lastrowid
 
 
-def scan_moments(conn, now_ns=None):
-    """Flag new holds/movements since the last scan. Returns new or upgraded flag ids."""
+def scan_moments(conn, now_ns=None, max_per_day=MAX_MOMENT_FLAGS_PER_DAY):
+    """Flag new holds/movements since the last scan. Returns new or upgraded flag ids.
+
+    max_per_day: 'uncertain' moment flags a day (Settings); 'likely' ones are always added."""
     import db
     import model as M
     ensure_schema(conn)
@@ -339,7 +371,7 @@ def scan_moments(conn, now_ns=None):
             level, details = judge_hold(h, th, personal) if _everyday(timeline, h["start_wall_ns"]) else (None, None)
             if level:
                 fid = _add_moment(conn, "hold_tremor", level, h, h["tremor_rms_mm"] * h["tremor_rhythm"],
-                                  details, now_ns, per_day)
+                                  details, now_ns, per_day, max_per_day)
                 if fid:
                     new_ids.append(fid)
             last_hold = h["id"]
@@ -350,7 +382,8 @@ def scan_moments(conn, now_ns=None):
             level = classify_movement(m, th) if _everyday(timeline, m["start_wall_ns"]) else None
             if level:
                 details = {k: m[k] for k in MOVE_DETAILS}
-                fid = _add_moment(conn, "movement_tremor", level, m, m["tremor_rms_mm"], details, now_ns, per_day)
+                fid = _add_moment(conn, "movement_tremor", level, m, m["tremor_rms_mm"], details, now_ns, per_day,
+                                  max_per_day)
                 if fid:
                     new_ids.append(fid)
             last_move = m["id"]

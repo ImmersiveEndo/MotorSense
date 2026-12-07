@@ -4,14 +4,21 @@ MotorSense learns how you normally use your mouse, touchpad and (optionally) key
 
 | System | Download |
 |---|---|
-| Windows (most PCs) | `MotorSense-Setup-0.5.2-x64.exe` |
-| Windows on ARM | `MotorSense-Setup-0.5.2-arm64.exe` |
+| Windows (most PCs) | `MotorSense-Setup-0.5.3-x64.exe` |
+| Windows on ARM | `MotorSense-Setup-0.5.3-arm64.exe` |
 | Windows, without installing | `MotorSense-portable-x64.exe` |
-| Mac with Apple Silicon (M1 and later) | `MotorSense-0.5.2-macos-arm64.dmg` |
-| Mac with Intel | `MotorSense-0.5.2-macos-x64.dmg` |
-| Linux | `MotorSense-0.5.2-linux-x64.tar.gz` (or `-arm64`), then run `./install.sh` |
+| Mac with Apple Silicon (M1 and later) | `MotorSense-0.5.3-macos-arm64.dmg` |
+| Mac with Intel | `MotorSense-0.5.3-macos-x64.dmg` |
+| Linux | `MotorSense-0.5.3-linux-x64.tar.gz` (or `-arm64`), then run `./install.sh` |
 
 The apps aren't signed with a paid certificate yet. First-time steps for each system are in the [README](https://github.com/ImmersiveEndo/MotorSense#download).
+
+## What's new in 0.5.3
+
+- **Choose how many tremor flags you get.** Settings > Behaviour: "At most N 'uncertain' tremor flags a day" (default 12; 0 means only 'likely' ones). 'Likely' flags are always added.
+- **Mouse sensitivity changes are handled.** Windows' pointer speed is read and corrected for automatically, so changing it no longer looks like a change in how you move. A mouse's own DPI can't be read, so when you change it, tell MotorSense in Settings > Mouse sensitivity: the minutes while you get used to it are left out, and tremor-while-moving flags for that mouse wait for fresh history instead of firing on the new setting.
+- Tremor-while-moving now has its own threshold for each mouse and touchpad.
+- The Settings page scrolls when the window is small.
 
 ## What's new in 0.5.2
 
