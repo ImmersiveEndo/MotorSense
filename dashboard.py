@@ -579,6 +579,13 @@ class Dashboard(tk.Toplevel):
         grid.bind("<Configure>", lambda e: [v.configure(wraplength=max(80, e.width // 3 - self.sp(40)))
                                             for v in self.ov_values.values()])
 
+        ttk.Label(f, text="Movement check-in", style="Section.TLabel").pack(anchor="w", pady=(self.sp(18), 0))
+        check_row = ttk.Frame(f, style="Card.TFrame")
+        check_row.pack(anchor="w", pady=self.sp(6))
+        ttk.Button(check_row, text="Start a check-in...", style="Accent.TButton", command=self.checkin).pack(side="left")
+        self.ov_checkin = ttk.Label(check_row, style="Small.TLabel")
+        self.ov_checkin.pack(side="left", padx=self.sp(14))
+
         ttk.Label(f, text="Report for your doctor", style="Section.TLabel").pack(anchor="w", pady=(self.sp(18), 0))
         rep_row = ttk.Frame(f, style="Card.TFrame")
         rep_row.pack(anchor="w", pady=self.sp(6))
@@ -653,6 +660,12 @@ class Dashboard(tk.Toplevel):
         alarms = status.get("alarms") or []
         self.ov_values["alarms"].configure(
             text=", ".join(a["label"] for a in alarms) if alarms else "None")
+        n, last = self._query("SELECT COUNT(*), MAX(started_ns) FROM checkins", default=[(0, None)])[0]
+        text = "A short clicking and resting task, the same every time, to compare from day to day."
+        if n:
+            when = datetime.fromtimestamp(last / 1e9)
+            text += f" {n} so far, last on {when.day} {when:%B}."
+        self.ov_checkin.configure(text=text)
         self._refresh_context(midnight)
 
     def _context_conn(self):
@@ -1548,13 +1561,8 @@ class Dashboard(tk.Toplevel):
 
         ttk.Separator(f).pack(fill="x", pady=(self.sp(14), self.sp(14)))
         ttk.Label(f, text="Testing", style="Section.TLabel").pack(anchor="w")
-        check_row = ttk.Frame(f, style="Card.TFrame")
-        check_row.pack(fill="x", pady=(self.sp(4), 0))
-        ttk.Button(check_row, text="Movement check-in...", command=self.checkin).pack(side="left")
-        ttk.Label(check_row, style="Muted.TLabel", text="A short, fixed clicking and resting task to compare "
-                  "from day to day").pack(side="left", padx=self.sp(12))
         test_row = ttk.Frame(f, style="Card.TFrame")
-        test_row.pack(fill="x", pady=(self.sp(6), 0))
+        test_row.pack(fill="x", pady=(self.sp(4), 0))
         ttk.Button(test_row, text="Test tremor detection...", command=self.test_detection).pack(side="left")
         ttk.Label(test_row, style="Muted.TLabel", text="Adds a simulated tremor to your own finger movement "
                   "and checks it's caught").pack(side="left", padx=self.sp(12))
@@ -1841,7 +1849,7 @@ class Dashboard(tk.Toplevel):
                 conn.close()
             ttk.Label(body, text="Movement check-in", style="Head.TLabel").pack(anchor="w")
             ttk.Label(body, style="Muted.TLabel", justify="left", wraplength=width, text=(
-                f"About a minute and a half. The same short task every time, so results can be compared "
+                f"About a minute. The same short task every time, so results can be compared "
                 f"from day to day.\n\n"
                 f"1.  Click {CK.TARGETS - 1} circles, one at a time, as quickly and accurately as you comfortably "
                 f"can. The first circle just starts it.\n"
@@ -1986,6 +1994,7 @@ class Dashboard(tk.Toplevel):
                 usual = CK.usual(conn, cid, device)
             finally:
                 conn.close()
+            self._refresh_overview()
             clear()
             ttk.Label(body, text="Your check-in", style="Head.TLabel").pack(anchor="w")
             cols = ("measure", "now", "usual", "change")

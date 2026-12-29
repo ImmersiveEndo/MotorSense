@@ -82,8 +82,8 @@ soon as the screen is free.
 ### Movement check-in
 
 Everyday use is messy: what you do with the mouse changes from day to day.
-**Settings > Movement check-in** is the controlled version, about a minute and
-a half and the same every time:
+**Overview > Movement check-in** is the controlled version, about a minute long
+and the same every time:
 
 1. **Clicking**: 30 circles, one at a time (fixed sizes, distances and order),
    as quickly and accurately as you comfortably can. Measured: movement time,
@@ -225,7 +225,7 @@ automatically.
 | Baseline | `baseline.py`, `diary.py` | Daily values per time of day. A generic baseline is blended into a personal one as history builds up. CUSUM change detection against the last 7-90 days and against your first month. Diary-excluded days are left out |
 | Context | `context.py` | What kind of app was in use at each moment (everyday, chat, video, launcher, game, drawing, remote, left out), the game-detection model and its questions |
 | Flags | `flags.py`, `model.py` | "Likely" / "uncertain" tremor moments with replay clips, trend flags, review feedback, and a personal logistic-regression model trained on your answers |
-| Check-in | `checkin.py` | Fixed clicking and rest-hold task, compared with your earlier ones and exportable as CSV (Settings > Movement check-in) |
+| Check-in | `checkin.py` | Fixed clicking and rest-hold task, compared with your earlier ones and exportable as CSV (Overview > Movement check-in) |
 | Testing | `simulate.py` | Simulated tremor added to a recording of your own finger, run through the real detector (Settings > Test tremor detection) |
 | Report | `report.py` | Self-contained printable HTML summary for a clinician |
 | App | `app.py`, `analysis_worker.py`, `scaling.py`, `dashboard.py`, `notifier.py`, `themes.py`, `config.py`, `system.py`, `shortcuts.py`, `icon.py` | Tray app, scheduled analysis (in its own low-priority process, so it never stalls the window), notifications, dashboard and themes, OS differences (recorder, single instance, open files, dark mode, start at login) |

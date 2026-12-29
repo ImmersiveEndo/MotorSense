@@ -4,14 +4,18 @@ MotorSense learns how you normally use your mouse, touchpad and (optionally) key
 
 | System | Download |
 |---|---|
-| Windows (most PCs) | `MotorSense-Setup-0.5.4-x64.exe` |
-| Windows on ARM | `MotorSense-Setup-0.5.4-arm64.exe` |
+| Windows (most PCs) | `MotorSense-Setup-0.5.5-x64.exe` |
+| Windows on ARM | `MotorSense-Setup-0.5.5-arm64.exe` |
 | Windows, without installing | `MotorSense-portable-x64.exe` |
-| Mac with Apple Silicon (M1 and later) | `MotorSense-0.5.4-macos-arm64.dmg` |
-| Mac with Intel | `MotorSense-0.5.4-macos-x64.dmg` |
-| Linux | `MotorSense-0.5.4-linux-x64.tar.gz` (or `-arm64`), then run `./install.sh` |
+| Mac with Apple Silicon (M1 and later) | `MotorSense-0.5.5-macos-arm64.dmg` |
+| Mac with Intel | `MotorSense-0.5.5-macos-x64.dmg` |
+| Linux | `MotorSense-0.5.5-linux-x64.tar.gz` (or `-arm64`), then run `./install.sh` |
 
 The apps aren't signed with a paid certificate yet. First-time steps for each system are in the [README](https://github.com/ImmersiveEndo/MotorSense#download).
+
+## What's new in 0.5.5
+
+- **The movement check-in is now on the Overview page** instead of in Settings, and shows how many you've done and when the last one was.
 
 ## What's new in 0.5.4
 
