@@ -350,10 +350,13 @@ def _add_moment(conn, kind, level, row, score, details, now_ns, per_day, max_per
     return cur.lastrowid
 
 
-def scan_moments(conn, now_ns=None, max_per_day=MAX_MOMENT_FLAGS_PER_DAY):
+def scan_moments(conn, now_ns=None, max_per_day=MAX_MOMENT_FLAGS_PER_DAY, flag_movement=False):
     """Flag new holds/movements since the last scan. Returns new or upgraded flag ids.
 
-    max_per_day: 'uncertain' moment flags a day (Settings); 'likely' ones are always added."""
+    max_per_day: 'uncertain' moment flags a day (Settings); 'likely' ones are always added.
+    flag_movement: also flag tremor while moving (Settings; off by default). In early real use
+    every one of these that was reviewed was a false alarm. Movement tremor is measured and followed
+    as a trend either way. Movements seen while it's off are not flagged later if it's turned on."""
     import db
     import model as M
     ensure_schema(conn)
@@ -381,7 +384,7 @@ def scan_moments(conn, now_ns=None, max_per_day=MAX_MOMENT_FLAGS_PER_DAY):
 
         last_move = _meta_int(conn, "flags_last_movement_id")
         for m in conn.execute("SELECT * FROM movements WHERE id > ? ORDER BY id", (last_move,)).fetchall():
-            level = classify_movement(m, th) if _everyday(timeline, m["start_wall_ns"]) else None
+            level = classify_movement(m, th) if flag_movement and _everyday(timeline, m["start_wall_ns"]) else None
             if level:
                 details = {k: m[k] for k in MOVE_DETAILS}
                 fid = _add_moment(conn, "movement_tremor", level, m, m["tremor_rms_mm"], details, now_ns, per_day,

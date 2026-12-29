@@ -239,7 +239,7 @@ class App:
                      "keys_mark": self._keys_mark, "have_results": self.results is not None}
             self._baseline_stale = False          # set again below if something changes meanwhile
             settings = {k: self.settings.get(k) for k in ("raw_retention_days", "notify_uncertain",
-                                                           "max_flags_per_day") if k in self.settings}
+                                                           "max_flags_per_day", "flag_movement") if k in self.settings}
             args = (config.DB_PATH, settings, state, force_baseline)
             try:
                 out = self._worker().submit(analysis_worker.analyse, *args).result()

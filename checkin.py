@@ -17,8 +17,8 @@ Everyday use is messy (what you do changes from day to day), so this is the cont
      from the recording and measured exactly like an everyday rest (features.hold_features):
      tremor size, rhythm, peak frequency, jitter.
 
-Check-ins are saved with an optional label ("left hand", "tired"...) and compared with your earlier
-ones. "Export" writes one row per check-in to a CSV with no names, for studies. The minutes of a
+Check-ins are saved with the hand used and an optional label ("tired"...), and compared with your
+earlier ones on the same kind of device with the same hand. "Export" writes one row per check-in to a CSV with no names, for studies. The minutes of a
 check-in are left out of everyday analysis (deliberate, fast clicking isn't everyday pointing).
 """
 
@@ -34,6 +34,7 @@ TARGET_DIAMETER = 44             # pixels at 100% scaling
 DISTANCES = (160, 320, 480)      # pixels at 100% scaling
 SEED = 2026
 REST_S = 20
+MAX_MISSES = 3                   # more than this of 30 and the results ask you to slow down
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS checkins (
@@ -52,7 +53,8 @@ CREATE TABLE IF NOT EXISTS checkins (
     rest_rhythm       REAL,
     rest_peak_hz      REAL,
     rest_jitter_mm    REAL,
-    details_json      TEXT
+    details_json      TEXT,     -- throughput_effective, trials (see click_measures)
+    hand              TEXT NOT NULL DEFAULT 'usual'   -- usual | other: the hand you normally use for this
 );
 """
 
@@ -69,6 +71,8 @@ MEASURES = (   # (column, label, unit, format, higher is better)
 
 def ensure_schema(conn):
     conn.executescript(SCHEMA)
+    if "hand" not in [r[1] for r in conn.execute("PRAGMA table_info(checkins)")]:      # made by 0.5.4
+        conn.execute("ALTER TABLE checkins ADD COLUMN hand TEXT NOT NULL DEFAULT 'usual'")
     conn.commit()
 
 
@@ -114,13 +118,33 @@ def _corrections(path):
     return max(1, len(peaks))
 
 
+def effective_throughput(rows):
+    """Throughput corrected for accuracy (ISO 9241-411), in bits/s, or None.
+
+    rows: [(seconds, distance, along)] where along is how far past (+) or short of (-) the target's
+    centre the click landed, in the direction of the movement; distances in target widths. Instead of
+    the drawn size, the width is the spread of where clicks actually landed (4.133 SD), so rushing and
+    missing no longer looks like being faster. Worked out per target distance, then averaged."""
+    by_distance = {}
+    for mt, d, along in rows:
+        by_distance.setdefault(round(d, 1), []).append((mt, d + along, along))
+    out = []
+    for group in by_distance.values():
+        if len(group) < 3:
+            continue
+        mt, reached, along = np.array(group, float).T
+        width = max(4.133 * float(np.std(along, ddof=1)), 0.05)       # never zero (perfect clicks)
+        out.append((math.log2(max(float(reached.mean()), 0) / width + 1) / float(mt.mean()), len(group)))
+    return float(np.average([v for v, _ in out], weights=[n for _, n in out])) if out else None
+
+
 def click_measures(trials):
     """trials: [{'start': (x, y), 'target': (x, y, r), 'click': (x, y), 'mt': seconds,
     'path': [(t, x, y), ...]}], the first being the warm-up. Returns the summary dict."""
     counted = [tr for tr in trials[1:] if tr["mt"] > 0]
     if not counted:
         return {}
-    mts, ids, hits, eff, corr = [], [], [], [], []
+    mts, ids, hits, eff, corr, raw = [], [], [], [], [], []
     for tr in counted:
         (sx, sy), (tx, ty, r), (cx, cy) = tr["start"], tr["target"], tr["click"]
         d = math.hypot(tx - sx, ty - sy)
@@ -133,6 +157,12 @@ def click_measures(trials):
         if travelled > 0:
             eff.append(min(1.0, straight / travelled))
         corr.append(_corrections(tr["path"]))
+        ux, uy = ((tx - sx) / d, (ty - sy) / d) if d else (1.0, 0.0)
+        ex, ey = cx - tx, cy - ty                              # the miss, in target widths:
+        raw.append((round(tr["mt"], 4), round(d / (2 * r), 3),
+                    round((ex * ux + ey * uy) / (2 * r), 3),   # along the movement
+                    round((ey * ux - ex * uy) / (2 * r), 3),   # and across it
+                    corr[-1]))
     mts = np.array(mts)
     return {
         "targets": len(counted),
@@ -141,6 +171,11 @@ def click_measures(trials):
         "accuracy": float(np.mean(hits)),
         "path_efficiency": float(np.median(eff)) if eff else None,
         "corrections": float(np.mean(corr)),
+        # The nominal distances, so clicks that start off-centre still group with their target.
+        "throughput_effective": effective_throughput(
+            [(mt, min(DISTANCES, key=lambda n: abs(n / TARGET_DIAMETER - d)) / TARGET_DIAMETER, along)
+             for mt, d, along, _across, _c in raw]),
+        "trials": raw,             # (seconds, distance, miss along, miss across, corrections), under 1 kB
     }
 
 
@@ -162,25 +197,25 @@ def rest_measures(traces):
             "rest_seconds": best["duration_s"]}
 
 
-def save(conn, started_ns, ended_ns, label, device, result):
+def save(conn, started_ns, ended_ns, label, device, result, hand="usual"):
     ensure_schema(conn)
     cols = ("targets", "movement_time_s", "throughput_bps", "accuracy", "path_efficiency", "corrections",
             "rest_tremor_mm", "rest_rhythm", "rest_peak_hz", "rest_jitter_mm")
     cur = conn.execute(
-        f"INSERT INTO checkins (started_ns, ended_ns, label, device, {', '.join(cols)}, details_json)"
-        f" VALUES (?, ?, ?, ?, {', '.join('?' * len(cols))}, ?)",
-        (started_ns, ended_ns, (label or '').strip() or None, device, *[result.get(c) for c in cols],
+        f"INSERT INTO checkins (started_ns, ended_ns, label, device, hand, {', '.join(cols)}, details_json)"
+        f" VALUES (?, ?, ?, ?, ?, {', '.join('?' * len(cols))}, ?)",
+        (started_ns, ended_ns, (label or '').strip() or None, device, hand, *[result.get(c) for c in cols],
          json.dumps({k: v for k, v in result.items() if k not in cols})))
     conn.commit()
     return cur.lastrowid
 
 
-def usual(conn, before_id, device, n=10):
+def usual(conn, before_id, device, hand="usual", n=10):
     """Median of each measure over your last n earlier check-ins on the same kind of device
-    (any label), or {} if none."""
+    with the same hand (any label), or {} if none."""
     try:
         rows = conn.execute(f"SELECT {', '.join(m[0] for m in MEASURES)} FROM checkins WHERE id < ?"
-                            " AND device IS ? ORDER BY id DESC LIMIT ?", (before_id, device, n)).fetchall()
+                            " AND device IS ? AND hand = ? ORDER BY id DESC LIMIT ?", (before_id, device, hand, n)).fetchall()
     except Exception:
         return {}
     out = {}
@@ -218,13 +253,14 @@ def windows(conn, pad_s=30):
 def export_csv(conn, path):
     """One row per check-in, no names. Returns the number of rows."""
     ensure_schema(conn)
-    cols = ("started_ns", "label", "device", "targets", "movement_time_s", "throughput_bps", "accuracy", "path_efficiency",
-            "corrections", "rest_tremor_mm", "rest_rhythm", "rest_peak_hz", "rest_jitter_mm")
+    cols = ("started_ns", "label", "device", "hand", "targets", "movement_time_s", "throughput_bps", "accuracy", "path_efficiency",
+            "corrections", "rest_tremor_mm", "rest_rhythm", "rest_peak_hz", "rest_jitter_mm", "details_json")
     rows = conn.execute(f"SELECT {', '.join(cols)} FROM checkins ORDER BY started_ns").fetchall()
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(("date_time",) + cols[1:])
+        w.writerow(("date_time",) + cols[1:-1] + ("throughput_effective_bps",))
         for r in rows:
             w.writerow((time.strftime("%Y-%m-%d %H:%M", time.localtime(r[0] / 1e9)),)
-                       + tuple("" if v is None else v for v in r[1:]))
+                       + tuple("" if v is None else v for v in
+                               r[1:-1] + (json.loads(r[-1] or "{}").get("throughput_effective"),)))
     return len(rows)

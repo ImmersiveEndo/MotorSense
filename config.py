@@ -41,6 +41,7 @@ DEFAULT_SETTINGS = {
     "first_run_done": False,
     "notifications": True,
     "notify_uncertain": True,   # also notify for 'uncertain' tremor moments, not just 'likely' ones
+    "flag_movement": False,     # flag tremor while moving too (mostly false alarms; still measured for trends)
     "max_flags_per_day": 12,    # 'uncertain' tremor flags a day at most ('likely' ones are always added)
     "raw_retention_days": 30,   # raw input is deleted after this (measurements: see maintenance.py)
     # Appearance (see themes.py)

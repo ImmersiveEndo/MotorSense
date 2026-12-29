@@ -16,6 +16,9 @@ The apps aren't signed with a paid certificate yet. First-time steps for each sy
 ## What's new in 0.5.5
 
 - **The movement check-in is now on the Overview page** instead of in Settings, and shows how many you've done and when the last one was.
+- **Far fewer false alarms: tremor while moving is no longer flagged by default.** In early real-world use, every one of these flags that was reviewed was a false alarm. It's still measured and followed as a trend, and you can turn the flags back on in Settings > Behaviour. Resting tremor is flagged as before.
+- **Check-ins now ask which hand you're using,** and "your usual" only uses check-ins with the same hand, so trying your other hand doesn't shift it.
+- **Check-ins no longer reward rushing.** You're told if you missed too many circles, and the CSV has a new column, effective throughput, which corrects speed for accuracy.
 
 ## What's new in 0.5.4
 

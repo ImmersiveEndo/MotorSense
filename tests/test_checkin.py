@@ -101,3 +101,58 @@ def test_checkins_are_left_out_of_everyday_learning(tmp_path):
     windows = flags.test_windows(conn)
     assert flags.in_test_window(DAY0 + 1050 * S, windows)
     assert not flags.in_test_window(DAY0 + 5000 * S, windows)
+
+
+def test_other_hand_never_changes_your_usual(tmp_path):
+    conn = make_db(tmp_path)
+    CK.save(conn, DAY0, DAY0 + S, "", "mouse", {"movement_time_s": 0.8})
+    for _ in range(5):
+        cid = CK.save(conn, DAY0, DAY0 + S, "", "mouse", {"movement_time_s": 1.6}, "other")
+    assert CK.usual(conn, cid + 1, "mouse")["movement_time_s"] == pytest.approx(0.8)
+    assert CK.usual(conn, cid + 1, "mouse", "other")["movement_time_s"] == pytest.approx(1.6)
+    path = tmp_path / "out.csv"
+    CK.export_csv(conn, path)
+    assert [r["hand"] for r in csv.DictReader(open(path, encoding="utf-8"))] == ["usual"] + ["other"] * 5
+
+
+def test_check_ins_from_0_5_4_are_kept(tmp_path):
+    conn = make_db(tmp_path)
+    conn.execute("DROP TABLE checkins")
+    conn.execute("CREATE TABLE checkins (id INTEGER PRIMARY KEY, started_ns INTEGER NOT NULL, ended_ns INTEGER"
+                 " NOT NULL, label TEXT, device TEXT, targets INTEGER, movement_time_s REAL, throughput_bps REAL,"
+                 " accuracy REAL, path_efficiency REAL, corrections REAL, rest_tremor_mm REAL, rest_rhythm REAL,"
+                 " rest_peak_hz REAL, rest_jitter_mm REAL, details_json TEXT)")
+    conn.execute("INSERT INTO checkins (id, started_ns, ended_ns, device, movement_time_s, details_json)"
+                 " VALUES (1, 1, 2, 'mouse', 0.5, '{}')")
+    CK.ensure_schema(conn)
+    CK.ensure_schema(conn)
+    assert CK.usual(conn, 2, "mouse")["movement_time_s"] == 0.5
+    assert CK.export_csv(conn, tmp_path / "out.csv") == 1
+
+
+def test_effective_throughput_doesnt_reward_rushing(tmp_path):
+    seq = CK.targets(900, 600)
+
+    def run(mt, spread):
+        rng = np.random.default_rng(1)
+        trials = straight_trials(seq, mt=mt)
+        for i, tr in enumerate(trials):
+            x, y, r = tr["target"]
+            tr["click"] = (x + rng.normal(0, spread * 2 * r), y + rng.normal(0, spread * 2 * r))
+            if i:
+                tr["start"] = trials[i - 1]["click"]
+        return CK.click_measures(trials)
+    careful, rushed = run(0.8, 0.2), run(0.6, 0.7)
+    assert careful["accuracy"] > 0.85 and rushed["accuracy"] < 0.5
+    assert rushed["throughput_bps"] > careful["throughput_bps"]                 # the plain one is fooled
+    assert rushed["throughput_effective"] < careful["throughput_effective"]     # this one isn't
+    # A click spread of 4.133 SD = one target width gives back the plain formula.
+    rows = [(0.5, 4.0, e) for e in np.array([-1, 0, 1]) / 4.133]
+    assert CK.effective_throughput(rows) == pytest.approx(math.log2(5) / 0.5)
+    conn = make_db(tmp_path)
+    CK.save(conn, DAY0, DAY0 + S, "", "mouse", careful)
+    size = conn.execute("SELECT LENGTH(details_json) FROM checkins").fetchone()[0]
+    assert size < 1500                                                          # storage stays tiny
+    CK.export_csv(conn, tmp_path / "out.csv")
+    row = next(csv.DictReader(open(tmp_path / "out.csv", encoding="utf-8")))
+    assert float(row["throughput_effective_bps"]) == pytest.approx(careful["throughput_effective"])

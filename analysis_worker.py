@@ -75,7 +75,8 @@ def analyse(db_path, settings, state, force_baseline=False):
         if scaling.record_pointer(conn):
             log.info("Windows pointer settings changed: %s", scaling.read_windows_pointer())
         new_moments = flags.scan_moments(conn, max_per_day=int(settings.get("max_flags_per_day",
-                                                                            flags.MAX_MOMENT_FLAGS_PER_DAY)))
+                                                                            flags.MAX_MOMENT_FLAGS_PER_DAY)),
+                                         flag_movement=bool(settings.get("flag_movement", False)))
         now = time.time()
         # The trend analysis reads every measurement, so it's only re-run when something
         # it depends on changed: new measurements, typing, a new day, or a change you made.

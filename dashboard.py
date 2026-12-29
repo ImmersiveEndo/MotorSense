@@ -1590,6 +1590,9 @@ class Dashboard(tk.Toplevel):
         self.flag_cap.bind("<Return>", lambda e: self._set_flag_cap())
         ttk.Label(cap_row, text="'uncertain' tremor flags a day ('likely' ones are always added; 0 = likely only)").pack(
             side="left")
+        self.var_move_flags = tk.BooleanVar()
+        ttk.Checkbutton(f, text="Also flag tremor while moving (experimental: expect mostly false alarms)",
+                        variable=self.var_move_flags, command=self._set_notify).pack(anchor="w", pady=self.sp(2))
         self.var_keys = tk.BooleanVar()
         ttk.Checkbutton(f, text="Measure typing rhythm (key hold times only, never which keys you press)",
                         variable=self.var_keys,
@@ -1658,6 +1661,7 @@ class Dashboard(tk.Toplevel):
             if blocked else "" if config.FROZEN else "(Running from source: start-up isn't registered.)"))
         self.var_notify.set(bool(s.get("notifications", True)))
         self.var_notify_uncertain.set(bool(s.get("notify_uncertain", True)))
+        self.var_move_flags.set(bool(s.get("flag_movement", False)))
         self.var_keys.set(bool(s.get("keystroke_timing")))
         self.retention.set(s.get("raw_retention_days", 30))
         self.flag_cap.set(s.get("max_flags_per_day", 12))
@@ -1818,7 +1822,7 @@ class Dashboard(tk.Toplevel):
         width = cw - self.sp(40)
         body = ttk.Frame(win, style="Card.TFrame", padding=self.sp(20))
         body.pack(fill="both", expand=True)
-        st = {"device": tk.StringVar(value="touchpad"), "label": tk.StringVar(), "trials": [], "path": [],
+        st = {"device": tk.StringVar(value="touchpad"), "hand": tk.StringVar(value="usual"), "label": tk.StringVar(), "trials": [], "path": [],
               "started_ns": None, "result": {}}
 
         def clear():
@@ -1851,8 +1855,8 @@ class Dashboard(tk.Toplevel):
             ttk.Label(body, style="Muted.TLabel", justify="left", wraplength=width, text=(
                 f"About a minute. The same short task every time, so results can be compared "
                 f"from day to day.\n\n"
-                f"1.  Click {CK.TARGETS - 1} circles, one at a time, as quickly and accurately as you comfortably "
-                f"can. The first circle just starts it.\n"
+                f"1.  Click {CK.TARGETS - 1} circles, one at a time, as fast as you can while still hitting nearly "
+                f"all of them. The first circle just starts it.\n"
                 f"2.  Touchpad only: rest one finger still on the touchpad for {CK.REST_S} seconds.\n\n"
                 f"It's not a diagnosis and there's no score to beat: results move a little from day to day.")
             ).pack(anchor="w", pady=(self.sp(6), self.sp(12)))
@@ -1864,10 +1868,16 @@ class Dashboard(tk.Toplevel):
                                                                                           padx=(self.sp(10), 0))
             row = ttk.Frame(body, style="Card.TFrame")
             row.pack(anchor="w", pady=self.sp(4))
+            ttk.Label(row, text="With").pack(side="left")
+            for value, text in (("usual", "The hand I normally use for this"), ("other", "My other hand")):
+                ttk.Radiobutton(row, text=text, value=value, variable=st["hand"]).pack(side="left",
+                                                                                        padx=(self.sp(10), 0))
+            row = ttk.Frame(body, style="Card.TFrame")
+            row.pack(anchor="w", pady=self.sp(4))
             ttk.Label(row, text="Label (optional)").pack(side="left")
             entry = ttk.Entry(row, textvariable=st["label"], width=28, font=self.f(10))
             entry.pack(side="left", padx=self.sp(10))
-            ttk.Label(row, style="Small.TLabel", text="e.g. left hand, tired, after coffee").pack(side="left")
+            ttk.Label(row, style="Small.TLabel", text="e.g. tired, after coffee").pack(side="left")
             bottom = ttk.Frame(body, style="Card.TFrame")
             bottom.pack(fill="x", pady=(self.sp(16), 0))
             ttk.Button(bottom, text="Start", style="Accent.TButton", command=clicking).pack(side="left")
@@ -1986,12 +1996,12 @@ class Dashboard(tk.Toplevel):
             go.configure(command=start)
 
         def save_and_show():
-            device = st["device"].get()
+            device, hand = st["device"].get(), st["hand"].get()
             conn = open_db(config.DB_PATH)
             try:
                 cid = CK.save(conn, st["started_ns"] or time.time_ns(), time.time_ns(), st["label"].get(),
-                              device, st["result"])
-                usual = CK.usual(conn, cid, device)
+                              device, st["result"], hand)
+                usual = CK.usual(conn, cid, device, hand)
             finally:
                 conn.close()
             self._refresh_overview()
@@ -2010,11 +2020,15 @@ class Dashboard(tk.Toplevel):
                 tree.insert("", "end", values=(label, show(v), show(u), CK.compare(v, u, col)))
             tree.pack(fill="x", pady=(self.sp(8), self.sp(8)))
             n = usual.get("n", 0)
-            note = ("This is your first check-in on this device, so there's nothing to compare yet."
+            note = ("This is your first check-in with this device and hand, so there's nothing to compare yet."
                     if n == 0 else
-                    f"\"Your usual\" is the middle value of your last {n} check-in{'s' * (n != 1)} on this device"
+                    f"\"Your usual\" is the middle value of your last {n} check-in{'s' * (n != 1)} with this device and hand"
                     + (" (it settles after about five)." if n < 5 else ".")
                     + " Changes of 10-15% from day to day are normal.")
+            missed = round((1 - res.get("accuracy", 1)) * res.get("targets", 0))
+            if missed > CK.MAX_MISSES:
+                note = (f"You missed {missed} of {res['targets']} circles. Go a little slower next time, so you "
+                        "hit nearly all of them: speed is only comparable when accuracy is.\n\n") + note
             ttk.Label(body, style="Muted.TLabel", justify="left", wraplength=width, text=note).pack(anchor="w")
             bottom = ttk.Frame(body, style="Card.TFrame")
             bottom.pack(fill="x", pady=(self.sp(16), 0))
@@ -2101,6 +2115,9 @@ class Dashboard(tk.Toplevel):
                 if alone:
                     lines.append("Your finger alone was flagged too, so these results say less. Keep it as still "
                                  "as you can and try again.")
+                if kind == "movement_tremor" and not self.app.settings.get("flag_movement", False):
+                    lines.append("Flags for tremor while moving are turned off in Settings, so in everyday use "
+                                 "these wouldn't be shown.")
                 lines.append("For scale: a tremor you can see is usually a millimetre or more.")
             summary.configure(text="\n".join(lines))
             caught = any(result["cells"][(n, pp)]["level"] for n, _, _ in SIM.TREMORS for pp in SIM.STRENGTHS_MM)
@@ -2203,6 +2220,7 @@ class Dashboard(tk.Toplevel):
     def _set_notify(self):
         self.app.settings["notifications"] = self.var_notify.get()
         self.app.settings["notify_uncertain"] = self.var_notify_uncertain.get()
+        self.app.settings["flag_movement"] = self.var_move_flags.get()
         config.save_settings(self.app.settings)
 
     def _set_flag_cap(self):

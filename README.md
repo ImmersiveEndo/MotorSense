@@ -51,8 +51,9 @@ whose pages are listed down the left:
   normal patterns, and nothing is reported as a trend), plus **Report for
   your doctor**, a printable summary that opens in your browser (print or
   "Save as PDF").
-- **Flags**: moments that looked like tremor, with a magnified replay of
-  the finger trace. Mark each one as tremor / not tremor, or
+- **Flags**: resting moments that looked like tremor, with a magnified replay
+  of the finger trace. (Tremor while moving can be flagged too, in Settings,
+  but it's off by default: see Known limitations.) Mark each one as tremor / not tremor, or
   "Disregard" if you're not sure or were deliberately imitating a tremor (those moments
   are kept out of everything MotorSense learns from). Answers can be changed
   for 24 hours under "Recently reviewed". After 20 answers a **personal
@@ -86,7 +87,7 @@ Everyday use is messy: what you do with the mouse changes from day to day.
 and the same every time:
 
 1. **Clicking**: 30 circles, one at a time (fixed sizes, distances and order),
-   as quickly and accurately as you comfortably can. Measured: movement time,
+   as fast as you can while still hitting nearly all of them. Measured: movement time,
    throughput (Fitts' law, bits per second, the standard measure of pointing
    speed for the difficulty), accuracy, path efficiency (how straight) and
    corrections per movement.
@@ -95,8 +96,8 @@ and the same every time:
    frequency).
 
 Each result is shown next to your usual (the middle value of your last 10
-check-ins on the same kind of device), with an optional label such as "left
-hand" or "tired". **Export check-ins** saves them as a CSV with dates, labels
+check-ins on the same kind of device, with the same hand), with an optional
+label such as "tired". **Export check-ins** saves them as a CSV with dates, labels
 and measures only, for study use. Check-in minutes are left out of everyday
 learning. It isn't a diagnosis and there's no score to beat.
 
@@ -235,6 +236,12 @@ Debug tools: `python capture.py` (record only), `python dbstats.py` (data
 quality), `python features.py --summary` (daily feature summary),
 `python main.py` (record with the live visualizer).
 
+## Study
+
+[`study/`](study/README.md) holds a small, pre-planned pilot (can the check-in
+tell a person's two hands apart?), its analysis script and related research. It
+isn't part of the app.
+
 ## Development
 
 ```
@@ -273,6 +280,10 @@ mouse-capturing games automatically on macOS; Flatpak / .deb packages.
 
 ## Known limitations
 
+- Tremor while moving is a weak signal: slow, careful movements contain small
+  corrections in the same frequency range. In early real-world use
+  every one of these flags that was reviewed was a false alarm, so they are no
+  longer raised by default; the measure is still followed as a trend.
 - The thresholds (movement/hold detection, tremor flag levels, how big a
   change must be before it is reported) are reasoned starting points. Tune
   them on a few weeks of real data.

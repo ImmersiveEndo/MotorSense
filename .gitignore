@@ -12,3 +12,6 @@ logs/
 build/
 dist/
 *.spec
+# Study data and charts are personal too
+study/*.csv
+study/*.png

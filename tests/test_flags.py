@@ -94,7 +94,7 @@ def test_test_moments_are_kept_out_of_learning(tmp_path):
         add_movement(conn, 60 * 500 + 5 * j, 4.0)
     conn.commit()
     with_tests = flags.thresholds(conn, now_ns=DAY0 + 10**12)["move_uncertain_rms"]
-    flags.scan_moments(conn, now_ns=DAY0 + 10**12)
+    flags.scan_moments(conn, now_ns=DAY0 + 10**12, flag_movement=True)
     test_ids = [r[0] for r in conn.execute("SELECT id FROM flags")]
     assert test_ids
     for fid in test_ids:
@@ -172,7 +172,7 @@ def test_movement_tremor_needs_personal_history_then_flags_only_your_extremes(tm
     for i in range(100):                                   # normal real movement: ~0.33 mm in the band
         add_movement(conn, 60 * i, float(rng.lognormal(np.log(0.33), 0.3)))
     conn.commit()
-    flags.scan_moments(conn, now_ns=DAY0 + 10**12)
+    flags.scan_moments(conn, now_ns=DAY0 + 10**12, flag_movement=True)
     assert levels(conn) == []                              # not enough history yet: no flags at all
 
     for i in range(100, 500):
@@ -181,9 +181,23 @@ def test_movement_tremor_needs_personal_history_then_flags_only_your_extremes(tm
     conn.commit()
     th = flags.thresholds(conn, now_ns=DAY0 + 10**12)["move_uncertain_rms"]
     assert 0.5 < th < 1.5                                  # ~ your 99.5th percentile, well above 0.12
-    flags.scan_moments(conn, now_ns=DAY0 + 10**12)
+    flags.scan_moments(conn, now_ns=DAY0 + 10**12, flag_movement=True)
     kinds = conn.execute("SELECT kind, details_json FROM flags").fetchall()
     assert len(kinds) <= 4 and any(json.loads(d)["tremor_rms_mm"] == 3.0 for _, d in kinds)
+
+
+def test_movement_flags_are_off_by_default_and_not_added_later(tmp_path):
+    conn = make_db(tmp_path)
+    rng = np.random.default_rng(3)
+    for i in range(500):
+        add_movement(conn, 60 * i, float(rng.lognormal(np.log(0.33), 0.3)))
+    add_movement(conn, 60 * 600, 3.0)
+    add_hold(conn, 60 * 700, 0.09, 0.8)
+    conn.commit()
+    flags.scan_moments(conn, now_ns=DAY0 + 10**12)
+    assert [k for k, in conn.execute("SELECT kind FROM flags")] == ["hold_tremor"]     # rests still flagged
+    flags.scan_moments(conn, now_ns=DAY0 + 10**12, flag_movement=True)
+    assert [k for k, in conn.execute("SELECT kind FROM flags")] == ["hold_tremor"]     # no flood of old ones
 
 
 def test_notifications_include_uncertain_unless_turned_off(tmp_path):
