@@ -217,3 +217,34 @@ def test_recorder_never_queues_a_name_when_names_are_off(monkeypatch):
     assert cap.last_error is None
     assert [v for k, v in seen if k == "foreground_app"] == ["(other app)", "(game)", "(everyday app)"]
     assert ".exe" not in str(seen) and "steam" not in str(seen)
+
+
+def test_clicks_and_typing_made_by_programs_are_left_out(tmp_path):
+    conn = make_db(tmp_path)
+    conn.execute("INSERT INTO devices (id, name) VALUES (50, '<no device handle>'), (51, 'a real keyboard')")
+    session_until(conn, 3600)
+    for i in range(60):
+        t = DAY0 + i * S
+        conn.executemany("INSERT INTO clicks (session_id, device_id, wall_ns, button, hold_ms) VALUES (1,?,?,'left',?)",
+                         [(50, t, 0.3), (50, t, 120.0), (51, t, 9.0)])
+        conn.executemany("INSERT INTO key_events VALUES (1,?,?,?,NULL,0)", [(i * S, 50, 80.0), (i * S, 51, 95.0)])
+    conn.commit()
+    cells = B.load_cells(conn)
+    got = {(r.metric, r.device_id): r.value for r in cells.itertuples()}
+    assert got[("click_hold", 50)] == 120.0          # touchpad taps have no device either: they stay
+    assert ("click_hold", 51) not in got             # only impossible 9 ms clicks
+    assert got[("key_hold", 51)] == 95.0 and ("key_hold", 50) not in got
+
+
+def test_one_freak_day_is_not_a_sustained_change():
+    import datetime
+
+    import pandas as pd
+    def alarms(freak_days):
+        days = [datetime.date(2026, 1, 1) + datetime.timedelta(days=i) for i in range(60)]
+        noise = np.random.default_rng(0).normal(110, 3, 60)
+        noise[40:40 + freak_days] = 1800.0                        # a program holding the button down
+        cells = pd.DataFrame({"metric": "click_hold", "device_id": 1, "day": days, "block": 2, "value": noise, "n": 50})
+        return int(B.evaluate(cells)["alarm"].sum())
+    assert alarms(1) == 0 and alarms(2) == 0
+    assert alarms(5) > 0                                          # but one that lasts is still caught

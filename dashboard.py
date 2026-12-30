@@ -1924,6 +1924,8 @@ class Dashboard(tk.Toplevel):
                     if math.hypot(e.x - seq[0][0], e.y - seq[0][1]) > seq[0][2]:
                         return                       # the start circle must actually be clicked
                     st["started_ns"] = time.time_ns()
+                elif now - t0 < CK.MIN_MT_S:
+                    return                           # an accidental double-click
                 st["trials"].append({"start": start or (e.x, e.y), "target": seq[i], "click": (e.x, e.y),
                                      "mt": now - t0, "path": st["path"]})
                 st["path"], st["last"], st["i"] = [], (now, (e.x, e.y)), i + 1

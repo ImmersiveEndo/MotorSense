@@ -24,6 +24,8 @@ ask your school whether it has a rule of its own.
   other hand improves quickly at first.
 - **Keep the same:** the mouse, its DPI, Windows' pointer speed, the chair and desk. Choose "Mouse".
 - **Speed:** as fast as you can while hitting nearly all the circles.
+- **Misses:** if the app says you missed more than 3, go slower from the next one on. One check-in's main
+  measure is only good to about 10%, and rushing makes it worse.
 - **Don't** stop early because it looks good, add pairs because it doesn't, or redo a bad one. If
   something went wrong (an interruption), write down why before looking at the result.
 - **Test:** exact two-sided sign-flip test on the 10 differences. It assumes nothing about their
@@ -41,6 +43,19 @@ python study/analyse.py motorsense-checkins.csv
 It prints the results and saves `hands.png` next to the CSV. Keep your CSV out of the repository: it's
 your health data (`study/*.csv` and `study/*.png` are ignored by git).
 
+Use MotorSense 0.5.7 or later: before that, an accidental double-click counted as a movement and distorted the
+score. (Found and fixed before the experiment started; older check-ins are worked out again.)
+
+## A second test: would it notice a known change?
+
+`python study/sensitivity.py` needs no extra recording. It shuffles your real days into 40 imaginary 90-day
+histories, slows your movements by a known amount from day 60, and runs the app's own trend analysis. It reports
+how often the change was noticed, how soon, and how often there was a false alarm with no change. It reads your
+data without changing it.
+
+It's an engineering check, not medical evidence: the slowdown is invented, and shuffled days are steadier than real
+weeks, so expect more false alarms and slower detection in real life.
+
 ## What it can and can't say
 
 - One person, so it says nothing about people in general.
@@ -56,7 +71,6 @@ your health data (`study/*.csv` and `study/*.png` are ignored by git).
 - Giancardo et al. (2016), *Computer keyboard interaction as an indicator of early Parkinson's disease*,
   Scientific Reports, with its 2018 correction ([paper](https://dspace.mit.edu/handle/1721.1/107777),
   [correction](https://pmc.ncbi.nlm.nih.gov/articles/PMC6191416/)): key hold times, AUC 0.81.
-
 - Parab, Boster & Washington (2023), *Parkinson Disease Recognition Using a Gamified Website*, JMIR Formative
   Research ([doi:10.2196/49898](https://doi.org/10.2196/49898)): tracing shapes with a mouse and tapping keys, 31 people.
   It also cites work that followed ordinary typing at home (neuroQWERTY).

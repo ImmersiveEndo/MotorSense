@@ -1,5 +1,6 @@
 """Movement check-in (checkin.py)."""
 import csv
+import json
 import math
 import os
 import sys
@@ -156,3 +157,27 @@ def test_effective_throughput_doesnt_reward_rushing(tmp_path):
     CK.export_csv(conn, tmp_path / "out.csv")
     row = next(csv.DictReader(open(tmp_path / "out.csv", encoding="utf-8")))
     assert float(row["throughput_effective_bps"]) == pytest.approx(careful["throughput_effective"])
+
+
+def test_an_accidental_double_click_changes_nothing():
+    trials = straight_trials(CK.targets(1000, 680), mt=0.5)
+    clean = CK.click_measures(trials)
+    x, y = trials[9]["click"]
+    bounce = {"start": (x, y), "target": trials[10]["target"], "click": (x, y), "mt": 0.0155, "path": []}
+    assert CK.click_measures(trials[:10] + [bounce] + trials[10:]) == clean
+
+
+def test_saved_double_clicks_are_worked_out_again(tmp_path):
+    conn = make_db(tmp_path)
+    good = CK.click_measures(straight_trials(CK.targets(1000, 680), mt=0.5))
+    bad = dict(good, targets=31, throughput_bps=11.6, throughput_effective=3.7, accuracy=0.9,
+               trials=[*good["trials"], (0.0155, 7.5, -7.2, 0.0, 1)])
+    CK.save(conn, 1, 2, None, "mouse", bad)
+    CK.save(conn, 3, 4, None, "mouse", {"movement_time_s": 0.8})               # no per-click rows
+    CK.ensure_schema(conn)
+    tp, n, acc, details = conn.execute("SELECT throughput_bps, targets, accuracy, details_json FROM checkins"
+                                       " WHERE id=1").fetchone()
+    details = json.loads(details)
+    assert abs(tp - good["throughput_bps"]) < 1e-9 and n == 30 and acc == good["accuracy"]
+    assert abs(details["throughput_effective"] - good["throughput_effective"]) < 1e-9 and len(details["trials"]) == 30
+    assert conn.execute("SELECT movement_time_s FROM checkins WHERE id=2").fetchone()[0] == 0.8

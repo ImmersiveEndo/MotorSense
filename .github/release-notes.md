@@ -4,14 +4,20 @@ MotorSense learns how you normally use your mouse, touchpad and (optionally) key
 
 | System | Download |
 |---|---|
-| Windows (most PCs) | `MotorSense-Setup-0.5.6-x64.exe` |
-| Windows on ARM | `MotorSense-Setup-0.5.6-arm64.exe` |
+| Windows (most PCs) | `MotorSense-Setup-0.5.7-x64.exe` |
+| Windows on ARM | `MotorSense-Setup-0.5.7-arm64.exe` |
 | Windows, without installing | `MotorSense-portable-x64.exe` |
-| Mac with Apple Silicon (M1 and later) | `MotorSense-0.5.6-macos-arm64.dmg` |
-| Mac with Intel | `MotorSense-0.5.6-macos-x64.dmg` |
-| Linux | `MotorSense-0.5.6-linux-x64.tar.gz` (or `-arm64`), then run `./install.sh` |
+| Mac with Apple Silicon (M1 and later) | `MotorSense-0.5.7-macos-arm64.dmg` |
+| Mac with Intel | `MotorSense-0.5.7-macos-x64.dmg` |
+| Linux | `MotorSense-0.5.7-linux-x64.tar.gz` (or `-arm64`), then run `./install.sh` |
 
 The apps aren't signed with a paid certificate yet. First-time steps for each system are in the [README](https://github.com/ImmersiveEndo/MotorSense#download).
+
+## What's new in 0.5.7
+
+- **More reliable check-ins.** An accidental double-click used to count as an impossibly fast movement and could double the score. It's now ignored, and earlier check-ins are corrected.
+- **One odd day can't raise a "sustained change" notice any more.** It now takes at least three.
+- **Clicks and typing made by programs no longer count as yours.** Auto-clickers and similar tools were mixed into click and key hold times.
 
 ## What's new in 0.5.6
 

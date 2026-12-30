@@ -63,6 +63,8 @@ CUSUM_K_ANCHOR = 0.75
 CUSUM_H = 10.0
 REARM_DAYS = 14          # an alarm that flickers off and on within this is one episode
 RECENT_DAYS = 7          # an alarm must involve data from the last week to count as current
+MAX_DAY_Z = 4.0          # one day counts for at most this many SDs, so a single freak day can't raise a notice
+MIN_HOLD_MS = 15         # no finger presses and lets go this fast: a program (auto-clicker) or a worn switch
 POPULATION_Z = 4.0       # "far outside the typical range" check against the generic baseline
 GENERIC_VALIDATED = False  # placeholder generic values: population check is shown, never notified
 
@@ -188,9 +190,11 @@ def load_cells(conn, before_ns=None, archived=True):
         "movements": "SELECT device_id, start_wall_ns AS t, truncated, path_mm, mean_speed, path_speed, peak_speed,"
                      " duration_s, n_submovements, norm_jerk, tremor_rms_mm FROM movements",
         "holds": "SELECT device_id, start_wall_ns AS t, tremor_rms_mm, tremor_rhythm FROM holds",
-        "clicks": "SELECT device_id, wall_ns AS t, hold_ms FROM clicks",
+        "clicks": f"SELECT device_id, wall_ns AS t, hold_ms FROM clicks WHERE hold_ms >= {MIN_HOLD_MS}",
         "keys": "SELECT k.device_id, s.start_wall_ns + k.t_ns AS t, k.hold_ms, k.flight_ms, k.is_modifier"
-                " FROM key_events k JOIN sessions s ON s.id = k.session_id",
+                f" FROM key_events k JOIN sessions s ON s.id = k.session_id WHERE k.hold_ms >= {MIN_HOLD_MS}"
+                # Typing from no physical keyboard was made by a program (or relayed by remote desktop).
+                " AND k.device_id NOT IN (SELECT id FROM devices WHERE name = '<no device handle>')",
     }
     import context
     import scaling
@@ -297,6 +301,10 @@ def blended_baseline(metric, days, blocks, values, block, blend_center=True):
 # Change detection
 # --------------------------------------------------------------------------
 
+def _capped(z):
+    return min(max(z, -MAX_DAY_Z), MAX_DAY_Z)
+
+
 def evaluate(cells, excluded_days=None):
     """Run baseline + CUSUM over every day. Returns a DataFrame, one row per (metric, device, day).
 
@@ -336,7 +344,7 @@ def evaluate(cells, excluded_days=None):
                 centers.append(c)
                 scales.append(s)
             z_short = float(np.average(zs, weights=weights))
-            s_short = max(0.0, s_short + z_short - CUSUM_K) if ready else 0.0
+            s_short = max(0.0, s_short + _capped(z_short) - CUSUM_K) if ready else 0.0
 
             z_anchor = math.nan
             if anchor_end is not None and day > anchor_end + LAG_DAYS:
@@ -345,7 +353,7 @@ def evaluate(cells, excluded_days=None):
                       for c, s, _ in [blended_baseline(m, d[:a_hi], blocks[:a_hi], values[:a_hi], b,
                                                        blend_center=False)]]
                 z_anchor = float(np.average(za, weights=weights))
-                s_anchor = max(0.0, s_anchor + z_anchor - CUSUM_K_ANCHOR)
+                s_anchor = max(0.0, s_anchor + _capped(z_anchor) - CUSUM_K_ANCHOR)
 
             rows.append({
                 "metric": name, "device_id": device_id, "day": date.fromordinal(int(day)),

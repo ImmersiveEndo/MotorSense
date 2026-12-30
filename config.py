@@ -6,7 +6,7 @@ import os
 import sys
 
 APP_NAME = "MotorSense"
-APP_VERSION = "0.5.6"
+APP_VERSION = "0.5.7"
 
 FROZEN = getattr(sys, "frozen", False)          # True when running as the PyInstaller .exe
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))

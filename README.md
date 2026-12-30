@@ -244,6 +244,10 @@ quality), `python features.py --summary` (daily feature summary),
 tell a person's two hands apart?), its analysis script and related research. It
 isn't part of the app.
 
+`study/sensitivity.py` tests the trend analysis with a known answer: it adds a
+made-up slowdown to your own past days and reports how soon it's noticed and how
+often there's a false alarm.
+
 ## Development
 
 ```

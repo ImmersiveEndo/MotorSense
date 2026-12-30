@@ -11,7 +11,8 @@ Everyday use is messy (what you do changes from day to day), so this is the cont
        - accuracy            share of clicks inside the circle
        - path efficiency     straight-line distance / distance the pointer actually travelled (1 = straight)
        - corrections         speed peaks per movement (same rule as features.py: 20% prominence, 0.1 s apart)
-     The first target is a warm-up and not counted.
+     The first target is a warm-up and not counted. A second click within MIN_MT_S of the last one is an
+     accidental double-click, not a movement, and is ignored.
 
   2. Rest hold (touchpad only): one finger kept still on the touchpad for REST_S seconds, read back
      from the recording and measured exactly like an everyday rest (features.hold_features):
@@ -34,6 +35,7 @@ TARGET_DIAMETER = 44             # pixels at 100% scaling
 DISTANCES = (160, 320, 480)      # pixels at 100% scaling
 SEED = 2026
 REST_S = 20
+MIN_MT_S = 0.1                   # nobody reaches the next circle this fast: an accidental double-click
 MAX_MISSES = 3                   # more than this of 30 and the results ask you to slow down
 
 SCHEMA = """
@@ -73,7 +75,23 @@ def ensure_schema(conn):
     conn.executescript(SCHEMA)
     if "hand" not in [r[1] for r in conn.execute("PRAGMA table_info(checkins)")]:      # made by 0.5.4
         conn.execute("ALTER TABLE checkins ADD COLUMN hand TEXT NOT NULL DEFAULT 'usual'")
+    _drop_double_clicks(conn)
     conn.commit()
+
+
+def _drop_double_clicks(conn):
+    """Up to 0.5.6 an accidental double-click counted as a movement of a few milliseconds, which could
+    double the throughput: work those check-ins out again without it. (Path efficiency is a median and
+    its paths aren't kept, so it stays as it was.)"""
+    for cid, text in conn.execute("SELECT id, details_json FROM checkins WHERE details_json LIKE '%trials%'").fetchall():
+        details = json.loads(text)
+        kept = [t for t in details["trials"] if t[0] >= MIN_MT_S]
+        if not kept or len(kept) == len(details["trials"]):
+            continue
+        new = _summary(kept)
+        details.update(trials=kept, throughput_effective=new.pop("throughput_effective"))
+        conn.execute(f"UPDATE checkins SET {', '.join(k + '=?' for k in new)}, details_json=? WHERE id=?",
+                     (*new.values(), json.dumps(details), cid))
 
 
 def targets(width, height, scale=1.0):
@@ -138,43 +156,46 @@ def effective_throughput(rows):
     return float(np.average([v for v, _ in out], weights=[n for _, n in out])) if out else None
 
 
+def _summary(raw):
+    """Measures that follow from the per-click rows (seconds, distance, miss along, miss across, corrections)."""
+    mt, d, along, across, corr = np.array(raw, float).T
+    return {
+        "targets": len(raw),
+        "movement_time_s": float(np.median(mt)),
+        "throughput_bps": float(np.mean(np.log2(d + 1) / mt)),
+        "accuracy": float(np.mean(np.hypot(along, across) <= 0.5005)),       # rows are rounded to 0.001
+        "corrections": float(np.mean(corr)),
+        # The nominal distances, so clicks that start off-centre still group with their target.
+        "throughput_effective": effective_throughput(
+            [(r[0], min(DISTANCES, key=lambda n: abs(n / TARGET_DIAMETER - r[1])) / TARGET_DIAMETER, r[2])
+             for r in raw]),
+    }
+
+
 def click_measures(trials):
     """trials: [{'start': (x, y), 'target': (x, y, r), 'click': (x, y), 'mt': seconds,
     'path': [(t, x, y), ...]}], the first being the warm-up. Returns the summary dict."""
-    counted = [tr for tr in trials[1:] if tr["mt"] > 0]
+    counted = [tr for tr in trials[1:] if tr["mt"] >= MIN_MT_S]
     if not counted:
         return {}
-    mts, ids, hits, eff, corr, raw = [], [], [], [], [], []
+    eff, raw = [], []
     for tr in counted:
         (sx, sy), (tx, ty, r), (cx, cy) = tr["start"], tr["target"], tr["click"]
         d = math.hypot(tx - sx, ty - sy)
-        mts.append(tr["mt"])
-        ids.append(math.log2(d / (2 * r) + 1))
-        hits.append(math.hypot(cx - tx, cy - ty) <= r)
         pts = np.array([(p[1], p[2]) for p in tr["path"]] + [(cx, cy)], float)
         travelled = float(np.hypot(*np.diff(np.vstack(([sx, sy], pts)), axis=0).T).sum())
         straight = math.hypot(cx - sx, cy - sy)
         if travelled > 0:
             eff.append(min(1.0, straight / travelled))
-        corr.append(_corrections(tr["path"]))
         ux, uy = ((tx - sx) / d, (ty - sy) / d) if d else (1.0, 0.0)
         ex, ey = cx - tx, cy - ty                              # the miss, in target widths:
         raw.append((round(tr["mt"], 4), round(d / (2 * r), 3),
                     round((ex * ux + ey * uy) / (2 * r), 3),   # along the movement
                     round((ey * ux - ex * uy) / (2 * r), 3),   # and across it
-                    corr[-1]))
-    mts = np.array(mts)
+                    _corrections(tr["path"])))
     return {
-        "targets": len(counted),
-        "movement_time_s": float(np.median(mts)),
-        "throughput_bps": float(np.mean(np.array(ids) / mts)),
-        "accuracy": float(np.mean(hits)),
+        **_summary(raw),
         "path_efficiency": float(np.median(eff)) if eff else None,
-        "corrections": float(np.mean(corr)),
-        # The nominal distances, so clicks that start off-centre still group with their target.
-        "throughput_effective": effective_throughput(
-            [(mt, min(DISTANCES, key=lambda n: abs(n / TARGET_DIAMETER - d)) / TARGET_DIAMETER, along)
-             for mt, d, along, _across, _c in raw]),
         "trials": raw,             # (seconds, distance, miss along, miss across, corrections), under 1 kB
     }
 
