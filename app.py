@@ -145,7 +145,8 @@ class App:
         Capture = system.capture_class()
         try:
             self.capture = Capture(config.DB_PATH,
-                                   keyboard=bool(self.settings.get("keystroke_timing"))).start()
+                                   keyboard=bool(self.settings.get("keystroke_timing")),
+                                   mask=None if self.settings.get("app_names", True) else self._name_mask()).start()
             log.info("Capture started (session %s)", self.capture.session_id)
             if self.gaming_mode:                  # carries over into a new recording session
                 self.capture.mark("gaming_mode", "on")
@@ -159,6 +160,46 @@ class App:
             log.info("Capture stopped (%s pointer events, %s touchpad reports)",
                      self.capture.events_written, self.capture.hid_reports_written)
             self.capture = None
+
+    def _name_mask(self):
+        import context
+        from schema import open_db
+        conn = open_db(config.DB_PATH)
+        try:
+            return context.name_mask(context.labels(conn), context.windows_game_list())
+        finally:
+            conn.close()
+
+    def set_app_names(self, enabled, remove_stored=False):
+        """Store program names, or only their category (restarts recording so it takes effect).
+        remove_stored: also replace the names already stored; runs in the background."""
+        self.settings["app_names"] = bool(enabled)
+        config.save_settings(self.settings)
+        log.info("Program names %s", "on" if enabled else "off")
+        if not self.paused:
+            self.stop_capture()
+            self.start_capture()
+        if remove_stored and not enabled:
+            threading.Thread(target=self._remove_names, name="remove-names", daemon=True).start()
+
+    def _remove_names(self):
+        import context
+        from schema import open_db
+        try:
+            with self._analysis_lock:             # never while an analysis is reading or writing them
+                conn = open_db(config.DB_PATH)
+                try:
+                    context.remove_names(conn, self._name_mask())
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                finally:
+                    conn.close()
+            log.info("Stored program names replaced with categories")
+            self.ui_queue.put(("refresh",))
+        except Exception as e:
+            log.exception("Could not remove stored program names")
+            message = f"The program names already stored couldn't be removed: {e}\n\nNew ones aren't being stored."
+            from tkinter import messagebox
+            self.ui_queue.put(("call", lambda: messagebox.showerror(config.APP_NAME, message)))
 
     def set_keystroke_timing(self, enabled):
         """Turn the opt-in keystroke timing on/off (restarts recording so it takes effect)."""
@@ -493,7 +534,10 @@ class App:
             config.APP_NAME,
             "Welcome to MotorSense.\n\nIt runs quietly in the system tray and learns how you normally use "
             "your mouse and touchpad, so it can point out sustained changes over time. Everything stays on "
-            "this computer.\n\n" + startup +
+            "this computer.\n\n"
+            "What it records: how the pointer moves, clicks, and which program is in front (its name only, for "
+            "example chrome.exe), so games and drawing can be left out. Never window titles, websites or what you "
+            "type. You can turn off program names in Settings.\n\n" + startup +
             "Closing this window keeps it running in the " + ("menu bar." if system.IS_MAC else "tray.") + " You can change its appearance (theme, "
             "text size, font) in Settings.",
             parent=self.dashboard)
@@ -512,9 +556,10 @@ class App:
             "Optional: typing rhythm\n\n"
             "MotorSense can also measure how long you hold keys down and the gaps between them. Changes in "
             "typing rhythm are one of the better-studied early signs of slowed movement.\n\n"
-            "What is recorded: only timings (for example \"held for 95 ms\").\n"
-            "What is never recorded: which keys you press, so nothing you type, including passwords, can "
-            "be recovered.\n\n"
+            "What is recorded: only timings (for example \"held for 95 ms\") and whether it was a key like Shift "
+            "or Ctrl.\n"
+            "What is never recorded: which letters, numbers or other keys you press, so what you type, including "
+            "passwords, can't be read back.\n\n"
             "Like everything else it stays on this computer, encrypted. You can turn it off any time in "
             "Settings.\n\nTurn on typing rhythm?",
             parent=self.dashboard)

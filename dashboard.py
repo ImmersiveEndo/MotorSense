@@ -1599,6 +1599,10 @@ class Dashboard(tk.Toplevel):
                         command=lambda: self.app.set_keystroke_timing(self.var_keys.get())).pack(anchor="w",
                                                                                                  pady=self.sp(2))
 
+        self.var_app_names = tk.BooleanVar()
+        ttk.Checkbutton(f, text="Remember program names, such as chrome.exe (off: only a category, such as \"game\")",
+                        variable=self.var_app_names, command=self._set_app_names).pack(anchor="w", pady=self.sp(2))
+
         row = ttk.Frame(f, style="Card.TFrame")
         row.pack(anchor="w", pady=(self.sp(6), self.sp(2)))
         ttk.Label(row, text="Keep raw input for").pack(side="left")
@@ -1636,7 +1640,8 @@ class Dashboard(tk.Toplevel):
         info = self._wrap_label(f, style="Small.TLabel", text=(
             f"Data folder: {config.DATA_DIR}\nLog file: {config.LOG_PATH}\n"
             f"{config.APP_NAME} {config.APP_VERSION}. Everything is stored only on this computer. Only the "
-            "name of the program in the foreground is recorded, never window titles or anything you type. "
+            "name of the program in the foreground is recorded (or just its category, if you turn names off), "
+            "never window titles or anything you type. "
             f"The database is encrypted and can only be opened by your {system.OS_NAME} account on this computer."))
         info.pack(anchor="w", fill="x", pady=(self.sp(6), 0))
         disclaimer = self._wrap_label(f, text=DISCLAIMER, style="Small.TLabel")
@@ -1663,6 +1668,7 @@ class Dashboard(tk.Toplevel):
         self.var_notify_uncertain.set(bool(s.get("notify_uncertain", True)))
         self.var_move_flags.set(bool(s.get("flag_movement", False)))
         self.var_keys.set(bool(s.get("keystroke_timing")))
+        self.var_app_names.set(bool(s.get("app_names", True)))
         self.retention.set(s.get("raw_retention_days", 30))
         self.flag_cap.set(s.get("max_flags_per_day", 12))
         self._refresh_mice()
@@ -2222,6 +2228,20 @@ class Dashboard(tk.Toplevel):
         self.app.settings["notify_uncertain"] = self.var_notify_uncertain.get()
         self.app.settings["flag_movement"] = self.var_move_flags.get()
         config.save_settings(self.app.settings)
+
+    def _set_app_names(self):
+        if self.var_app_names.get():
+            self.app.set_app_names(True)
+            return
+        answer = messagebox.askyesnocancel(
+            "Program names", "MotorSense will only note a category, such as \"game\" or \"everyday app\".\n\n"
+            "Well-known games and ones you've labelled are still left out. For others, use Gaming mode in the tray "
+            "menu.\n\nAlso replace the names already stored? This can't be undone. (Apps you've labelled "
+            "yourself on the Apps page stay listed, so they're still recognised.)", parent=self)
+        if answer is None:
+            self.var_app_names.set(True)
+            return
+        self.app.set_app_names(False, remove_stored=answer)
 
     def _set_flag_cap(self):
         try:

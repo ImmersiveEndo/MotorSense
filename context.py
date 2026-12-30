@@ -99,6 +99,13 @@ REMOTE_APPS = {
 }
 CLOUD_GAMING_APPS = {"geforcenow.exe", "boosteroid.exe", "shadow.exe"}    # remote, but they're games
 
+# With "Remember program names" off (Settings), the recorder stores one of these instead of the name:
+# enough to leave games and drawing out, without a record of which programs you use.
+MASKED_KIND = {"(game)": "game", "(drawing app)": "creative", "(remote control)": "remote",
+               "(left-out app)": "ignore", "(everyday app)": "normal", "(other app)": "normal"}
+MASKED_NAME = {"game": "(game)", "creative": "(drawing app)", "remote": "(remote control)",
+               "ignore": "(left-out app)"}
+
 # Window-type model: P(game) = sigmoid(w . [1, fullscreen share, mouse captured, cursor hidden share]).
 FEATURE_NAMES = ("bias", "fullscreen", "captured", "hidden")
 PRIOR_W = np.array([-3.0, 2.5, 4.5, 1.5])
@@ -161,6 +168,76 @@ def labels(conn):
     return dict(conn.execute("SELECT app, kind FROM app_labels"))
 
 
+def known_kind(app, user, games):
+    """(kind, source) from your answers, the built-in lists or Windows' game list, else (None, None)."""
+    if app in user:
+        return user[app], "you"
+    if app in MASKED_KIND:
+        return MASKED_KIND[app], "built-in"
+    for kind, apps in (("game", CLOUD_GAMING_APPS), ("remote", REMOTE_APPS), ("creative", CREATIVE_APPS),
+                       ("chat", CHAT_APPS), ("media", MEDIA_APPS), ("launcher", LAUNCHER_APPS),
+                       ("normal", NORMAL_APPS)):
+        if app in apps:
+            return kind, "built-in"
+    if app in games:
+        return "game", "windows"
+    return None, None
+
+
+def name_mask(user, games):
+    """A function (app, store) -> the category stored instead of the app's name."""
+    user, games = dict(user), frozenset(games)
+
+    def mask(app, store=None):
+        if not app or app == "unknown" or app in MASKED_KIND:
+            return app
+        kind = known_kind(app.lower(), user, games)[0] or ("game" if store else None)
+        return "(other app)" if kind is None else MASKED_NAME.get(kind, "(everyday app)")
+    return mask
+
+
+def remove_names(conn, mask):
+    """Replace every program name already stored with its category. Your own answers on the Apps page
+    are kept, so those apps are still recognised."""
+    ensure_schema(conn)
+    conn.execute("PRAGMA secure_delete=ON")                  # overwrite, don't just unlink
+    stores = {}
+    states = conn.execute("SELECT rowid, value FROM context_events WHERE kind='window_state'").fetchall()
+    parsed = []
+    for rowid, value in states:
+        try:
+            state = json.loads(value)
+        except ValueError:
+            state = {}
+        parsed.append((rowid, state))
+        if state.get("store"):
+            stores[state.get("app")] = state["store"]
+    conn.executemany("UPDATE context_events SET value=? WHERE rowid=?", [
+        (json.dumps({**st, "app": mask(st.get("app"), stores.get(st.get("app"))), "store": None}, sort_keys=True), i)
+        for i, st in parsed])
+
+    def replace(table, column, where=""):
+        for (app,) in conn.execute(f"SELECT DISTINCT {column} FROM {table} {where}").fetchall():
+            new = mask(app, stores.get(app))
+            if new != app:
+                conn.execute(f"UPDATE {table} SET {column}=? {where or 'WHERE 1'} AND {column}=?", (new, app))
+    replace("context_events", "value", "WHERE kind='foreground_app'")
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table in ("movements", "holds", "clicks"):
+        if table in tables:
+            replace(table, "app")
+    if "flags" in tables:
+        for fid, details in conn.execute("SELECT id, details_json FROM flags WHERE details_json LIKE '%\"app\"%'"
+                                         ).fetchall():
+            d = json.loads(details)
+            d["app"] = mask(d.get("app"), stores.get(d.get("app")))
+            conn.execute("UPDATE flags SET details_json=? WHERE id=?", (json.dumps(d), fid))
+    conn.execute("DELETE FROM app_questions")
+    conn.execute("INSERT OR REPLACE INTO meta VALUES ('names_removed', ?)", (str(time.time_ns()),))
+    conn.commit()
+    _SEGMENT_CACHE.clear()
+
+
 def set_label(conn, app, kind):
     """Your answer for an app; kind=None goes back to automatic."""
     ensure_schema(conn)
@@ -196,7 +273,8 @@ def _segments(conn, since_ns=None):
     if since_ns is None:
         key = (tuple(conn.execute("PRAGMA database_list").fetchone()[2:3]),
                tuple(conn.execute("SELECT COUNT(*), MAX(rowid) FROM context_events").fetchone()),
-               tuple(conn.execute("SELECT COUNT(*), MAX(id), MAX(end_wall_ns) FROM sessions").fetchone()))
+               tuple(conn.execute("SELECT COUNT(*), MAX(id), MAX(end_wall_ns) FROM sessions").fetchone()),
+               conn.execute("SELECT MAX(value) FROM meta WHERE key='names_removed'").fetchone()[0])
         cached = _SEGMENT_CACHE.get(key[0])
         if cached and cached[0] == key:
             segs = list(cached[1])
@@ -312,20 +390,9 @@ class Classifier:
     def decide(self, app):
         """(kind, source, p_game or None). source: you | built-in | windows | store | guess."""
         app = (app or "").lower()
-        if app in self.user:
-            return self.user[app], "you", None
-        if app in CLOUD_GAMING_APPS:
-            return "game", "built-in", None
-        if app in REMOTE_APPS:
-            return "remote", "built-in", None
-        if app in CREATIVE_APPS:
-            return "creative", "built-in", None
-        for kind, apps in (("chat", CHAT_APPS), ("media", MEDIA_APPS), ("launcher", LAUNCHER_APPS),
-                           ("normal", NORMAL_APPS)):
-            if app in apps:
-                return kind, "built-in", None
-        if app in self.game_list:
-            return "game", "windows", None
+        kind, source = known_kind(app, self.user, self.game_list)
+        if kind:
+            return kind, source, None
         s = self.stats.get(app)
         if s and s["store"]:
             return "game", "store", None

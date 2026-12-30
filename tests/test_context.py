@@ -152,3 +152,68 @@ def test_any_analysed_kind_counts_as_not_a_game_for_the_model(tmp_path):
     conn.commit()
     context.set_label(conn, "fullscreenchat.exe", "chat")
     assert classifier(conn).weights[2] < context.PRIOR_W[2]
+
+
+def test_program_names_off_stores_only_categories():
+    mask = context.name_mask({"mygame.exe": "game", "private.exe": "ignore"}, {"amongus.exe"})
+    assert [mask(a, s) for a, s in (("chrome.exe", None), ("discord.exe", None), ("krita.exe", None),
+                                    ("mstsc.exe", None), ("mygame.exe", None), ("AmongUs.exe", None),
+                                    ("odd.exe", "steam"), ("private.exe", None), ("secretproject.exe", None))] == \
+        ["(everyday app)", "(everyday app)", "(drawing app)", "(remote control)", "(game)", "(game)", "(game)",
+         "(left-out app)", "(other app)"]
+    assert mask(None) is None and mask("(game)") == "(game)"
+
+
+def test_remove_stored_names_keeps_what_is_left_out(tmp_path):
+    conn = make_db(tmp_path)
+    for t, app, kw in ((0, "secretproject.exe", {}), (100, "mygame.exe", {"store": "steam"}), (200, "krita.exe", {}),
+                       (300, "unknowngame.exe", {"captured": True}), (400, "chrome.exe", {})):
+        ctx(conn, t, "foreground_app", app)
+        state(conn, t + 1, app, **kw)
+    session_until(conn, 500)
+    add_hold(conn, 50, 0.09, 0.8)
+    conn.execute("UPDATE holds SET app='secretproject.exe'")
+    conn.commit()
+    flags.scan_moments(conn, now_ns=DAY0)
+    conn.execute("INSERT INTO app_questions (app) VALUES ('unknowngame.exe')")
+    conn.commit()
+    times = (50, 150, 250, 350, 450)
+    before = [context.Timeline(conn, classifier(conn)).kind_at(DAY0 + t * S) for t in times]
+    assert before == ["normal", "game", "creative", "game", "normal"]
+
+    context.remove_names(conn, context.name_mask({}, set()))
+    after = context.Timeline(conn, classifier(conn))                       # not a stale cached copy
+    # The unrecognised game was a guess from its name's history; it's still left out (mouse taken over).
+    assert [after.kind_at(DAY0 + t * S) for t in times] == ["normal", "game", "creative", "captured", "normal"]
+    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+    dump = str([conn.execute(f"SELECT * FROM {t}").fetchall() for t in tables]).lower()
+    assert "(other app)" in dump and "steam" not in dump
+    for name in ("secretproject", "mygame", "krita", "unknowngame", "chrome"):
+        assert name not in dump                                           # nowhere in the database
+    assert context.update_questions(conn, classifier(conn)) == []          # never asks "is (other app) a game?"
+    assert conn.execute("SELECT details_json FROM flags").fetchone()[0].count("(other app)") == 1
+
+
+def test_recorder_never_queues_a_name_when_names_are_off(monkeypatch):
+    import capture_common as CC
+    apps = iter([("secretproject.exe", "C:/x/secretproject.exe"), ("mygame.exe", "C:/steamapps/common/g/mygame.exe"),
+                 ("chrome.exe", "C:/chrome.exe"), ("firefox.exe", "C:/firefox.exe")])
+
+    class Fake(CC.CaptureBase):
+        def foreground(self):
+            try:
+                return next(apps)
+            except StopIteration:
+                self._stop.set()
+                return "firefox.exe", "C:/firefox.exe"
+
+        def window_flags(self):
+            return {"fullscreen": False, "hidden": False, "clipped": False}
+
+    monkeypatch.setattr(CC, "WINDOW_STATE_INTERVAL_S", 0.001)
+    cap, seen = Fake(":memory:", mask=context.name_mask({}, set())), []
+    cap.context = lambda kind, value: seen.append((kind, value))
+    cap._sample_windows()
+    assert cap.last_error is None
+    assert [v for k, v in seen if k == "foreground_app"] == ["(other app)", "(game)", "(everyday app)"]
+    assert ".exe" not in str(seen) and "steam" not in str(seen)

@@ -198,9 +198,11 @@ presses (the "sequence effect" that clinicians look for in tapping).
 - Only the name of the program in the foreground is recorded (plus whether
   it is full screen, whether the cursor is hidden or the mouse taken over,
   and which game store installed it), never window titles, file paths or
-  anything you type.
-- Typing rhythm is opt-in and records key hold and gap times only. Which
-  keys were pressed is never stored.
+  anything you type. Turn off **Settings > Remember program names** to store
+  only a category ("game", "everyday app"...); you can also replace the names
+  already stored. Lesser-known games then need Gaming mode (tray menu).
+- Typing rhythm is opt-in and records key hold and gap times, and whether a
+  key was a modifier such as Shift. Which keys were pressed is never stored.
 
 ### Disk space
 

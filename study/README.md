@@ -57,5 +57,10 @@ your health data (`study/*.csv` and `study/*.png` are ignored by git).
   Scientific Reports, with its 2018 correction ([paper](https://dspace.mit.edu/handle/1721.1/107777),
   [correction](https://pmc.ncbi.nlm.nih.gov/articles/PMC6191416/)): key hold times, AUC 0.81.
 
-So a clicking test isn't new. What MotorSense adds to look into: it measures everyday use continuously and
-in the background, compares each person with their own past, and keeps everything on their computer.
+- Parab, Boster & Washington (2023), *Parkinson Disease Recognition Using a Gamified Website*, JMIR Formative
+  Research ([doi:10.2196/49898](https://doi.org/10.2196/49898)): tracing shapes with a mouse and tapping keys, 31 people.
+  It also cites work that followed ordinary typing at home (neuroQWERTY).
+
+So neither a mouse test nor watching everyday computer use is new. What MotorSense combines, and what a proper
+literature search still has to check: everyday mouse and touchpad movement *and* rest tremor on the touchpad,
+compared with the person's own past, with everything kept on their computer.

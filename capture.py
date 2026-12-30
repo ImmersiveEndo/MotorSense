@@ -479,12 +479,6 @@ def device_preparsed_data(handle):
     return buf.raw[: size.value]
 
 
-def process_name(hwnd):
-    """Executable name of the window's process, e.g. 'chrome.exe'. No titles."""
-    path = process_path(hwnd)
-    return os.path.basename(path).lower() if path and path != "unknown" else path
-
-
 def process_path(hwnd):
     """Full executable path of the window's process (None / 'unknown' if it can't be read)."""
     if not hwnd:
@@ -555,9 +549,10 @@ _STOP = object()
 class Capture:
     """Background raw-input recorder. start() returns once recording is live."""
 
-    def __init__(self, db_path=DEFAULT_DB, broadcast=False, keyboard=False):
+    def __init__(self, db_path=DEFAULT_DB, broadcast=False, keyboard=False, mask=None):
         self.db_path = db_path
         self.broadcast = broadcast
+        self.mask = mask                   # (app, store) -> category stored instead of the name, or None
         self.keyboard = keyboard           # keystroke timing, opt-in
         self.targets = RAW_INPUT_TARGETS + ([(HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_KEYBOARD)]
                                             if keyboard else [])
@@ -593,6 +588,7 @@ class Capture:
         self._cursor_moves = 0         # ...and how many of them actually moved the on-screen cursor
         self._last_cursor = None
         self._last_state = None
+        self._last_app = None          # real name of the sampled app: in memory only when masked
         self._sampler_thread = None
         self._sampler_stop = threading.Event()
         self._sock = None
@@ -865,11 +861,14 @@ class Capture:
                 hwnd = GetForegroundWindow()
                 path = process_path(hwnd)
                 app = os.path.basename(path).lower() if path and path != "unknown" else path
-                state = {"app": app, "store": game_store(path), **window_state(hwnd)}
+                store = game_store(path)
+                state = {"app": self.mask(app, store) if self.mask else app,
+                         "store": None if self.mask else store, **window_state(hwnd)}
                 moves, cursor_moves = self._raw_moves, self._cursor_moves
                 self._raw_moves = self._cursor_moves = 0
                 previous = self._last_state or {}
-                same_app = previous.get("app") == app
+                same_app = self._last_app == app
+                self._last_app = app
                 captured = previous.get("captured", False) if same_app else False
                 hidden = previous.get("hidden", False) if same_app else False
                 if moves >= 10:
@@ -886,7 +885,10 @@ class Capture:
                 self.last_error = repr(exc)
 
     def _record_foreground(self, hwnd):
-        name = process_name(hwnd)
+        path = process_path(hwnd)
+        name = os.path.basename(path).lower() if path and path != "unknown" else path
+        if self.mask:
+            name = self.mask(name, game_store(path))
         if name and name != self._last_fg:
             self._last_fg = name
             self._queue.put(("c", self._now_ns(), "foreground_app", name))

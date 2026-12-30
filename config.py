@@ -6,7 +6,7 @@ import os
 import sys
 
 APP_NAME = "MotorSense"
-APP_VERSION = "0.5.5"
+APP_VERSION = "0.5.6"
 
 FROZEN = getattr(sys, "frozen", False)          # True when running as the PyInstaller .exe
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -49,6 +49,7 @@ DEFAULT_SETTINGS = {
     "text_size": "normal",      # normal | large | extra_large
     "font": "Segoe UI",
     "autoplay": True,           # flag replays start playing by themselves
+    "app_names": True,          # store program names (chrome.exe); off = only a category such as "(game)"
     "keystroke_timing": None,   # None = not asked yet; True/False = the user's choice
     # Start with Windows: on unless the user turns it off. None = work it out from older versions.
     "start_with_windows": None,

@@ -109,8 +109,9 @@ class CaptureBase:
 
     BACKEND = "base"
 
-    def __init__(self, db_path=DEFAULT_DB, broadcast=False, keyboard=False):
+    def __init__(self, db_path=DEFAULT_DB, broadcast=False, keyboard=False, mask=None):
         self.db_path = db_path
+        self.mask = mask                       # (app, store) -> category stored instead of the name, or None
         self.keyboard = keyboard
         self.events_received = 0
         self.hid_reports_received = 0          # touchpad frames, to match the Windows counter name
@@ -131,6 +132,7 @@ class CaptureBase:
         self._last_keydown_ns = None
         self._last_state = None
         self._last_fg = None
+        self._last_app = None                  # real name: in memory only when masked
         self.session_id = None
         self._moves = 0
 
@@ -261,14 +263,18 @@ class CaptureBase:
         while not self._stop.wait(WINDOW_STATE_INTERVAL_S):
             try:
                 app, path = self.foreground()
+                real, store = app, game_store(path)
+                if self.mask:
+                    app, store = self.mask(app, store), None
                 if app and app != self._last_fg:
                     self._last_fg = app
                     self.context("foreground_app", app)
                 moves, self._moves = self._moves, 0
-                state = {"app": app, "store": game_store(path), "captured": False, **self.window_flags()}
+                state = {"app": app, "store": store, "captured": False, **self.window_flags()}
                 previous = self._last_state or {}
-                if previous.get("app") == app and moves < 10:
+                if self._last_app == real and moves < 10:
                     state["hidden"] = previous.get("hidden", False)
+                self._last_app = real
                 if state != self._last_state:
                     self._last_state = state
                     self.context("window_state", json.dumps(state, sort_keys=True))
